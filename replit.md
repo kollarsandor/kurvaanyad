@@ -39,15 +39,32 @@ scripts/
 
 ## Recent Changes
 
-### 2026-01-08 - Critical Bug Fixes
+### 2026-01-08 - Critical Security & Memory Safety Fixes
+1. **src/wasm/wasm_bindings.zig**: Fixed use-after-free, race conditions, and copy-vs-pointer bugs
+   - Added global_state_mutex for thread-safe access to global state
+   - Fixed wasmLoadModel to null globals before deinit, preventing UAF on reload failure
+   - Protected all exported functions with mutex locking
+   - Changed all global state access to use pointer capture (`|*mgt|`, `|*rsf|`) instead of value copy
+   - Ensures stateful operations (encode, forward) persist changes to global instances
+
+2. **src/core/tensor.zig**: Added overflow protection
+   - Shape.init now uses @mulWithOverflow for stride calculations
+   - Shape.totalSize now returns Error!usize with overflow detection
+   - Updated all callers to handle the new error-returning signature
+
+3. **src/tokenizer/mgt.zig**: Fixed vocab_size tracking
+   - vocab_size now set to actual next_token_id after initialization (not hardcoded 50000)
+   - Updated after initMorphemes() to capture dynamically added morpheme tokens
+   - Ensures bounds checks use actual vocabulary size
+
+4. **src/distributed/distributed_trainer.zig**: Fixed optimizer sizing
+   - Added checked multiplication for param_size calculation using std.math.mul
+   - Prevents integer overflow when model_dim * num_layers * GRADIENT_MULTIPLIER exceeds usize
+
+### Previous - 2026-01-08
 1. **src/core/tensor.zig**: Removed restriction preventing 0-D (scalar) tensors
    - Previously: `if (shape.len == 0) return Error.EmptyInput` blocked scalar tensors
    - Now: Scalar tensors allowed, enabling argmax on 1-D inputs to return proper scalar results
-   
-2. **src/tokenizer/mgt.zig**: Fixed token validation
-   - Fixed `validateTokens` to use `next_token_id` instead of `vocab_size` (capacity)
-   - `vocab_size` remains at 50000 as maximum capacity for dynamic token growth
-   - `next_token_id` tracks actual vocabulary count for bounds validation
 
 ## Key Design Notes
 

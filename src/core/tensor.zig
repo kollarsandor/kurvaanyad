@@ -13,13 +13,17 @@ const Shape = struct {
     pub fn init(allocator: Allocator, shape: []const usize) !Shape {
         const n = shape.len;
         const dims = try allocator.alloc(usize, n);
+        errdefer allocator.free(dims);
         const strides = try allocator.alloc(usize, n);
+        errdefer allocator.free(strides);
         @memcpy(dims, shape);
         if (n > 0) {
             strides[n - 1] = 1;
             var i: usize = n - 1;
             while (i > 0) : (i -= 1) {
-                strides[i - 1] = strides[i] * dims[i];
+                const r = @mulWithOverflow(strides[i], dims[i]);
+                if (r[1] != 0) return Error.Overflow;
+                strides[i - 1] = r[0];
             }
         }
         return .{ .dims = dims, .strides = strides };
@@ -34,9 +38,13 @@ const Shape = struct {
         return .{ .dims = try allocator.dupe(usize, self.dims), .strides = try allocator.dupe(usize, self.strides) };
     }
 
-    pub fn totalSize(self: *const Shape) usize {
+    pub fn totalSize(self: *const Shape) Error!usize {
         var total: usize = 1;
-        for (self.dims) |d| total *= d;
+        for (self.dims) |d| {
+            const r = @mulWithOverflow(total, d);
+            if (r[1] != 0) return Error.Overflow;
+            total = r[0];
+        }
         return total;
     }
 
@@ -199,7 +207,9 @@ pub const Tensor = struct {
     }
 
     pub fn newView(self: *Tensor, shape: Shape) !Tensor {
-        if (shape.totalSize() != self.shape.totalSize()) return Error.InvalidShape;
+        const shape_size = try shape.totalSize();
+        const self_size = try self.shape.totalSize();
+        if (shape_size != self_size) return Error.InvalidShape;
         self.retain();
         self.markShared();
         return .{ .data = self.data, .shape = shape, .allocator = self.allocator, .refcount = self.refcount, .cow = self.cow, .mutex = self.mutex };
@@ -209,7 +219,8 @@ pub const Tensor = struct {
         if (new_shape.len == 0) return Error.InvalidShape;
         var total: usize = 1;
         for (new_shape) |dim| total *= dim;
-        if (total != self.shape.totalSize()) return Error.InvalidShape;
+        const self_size = try self.shape.totalSize();
+        if (total != self_size) return Error.InvalidShape;
         const new_sh = try Shape.init(self.allocator, new_shape);
         self.shape.deinit(self.allocator);
         self.shape = new_sh;
@@ -219,7 +230,8 @@ pub const Tensor = struct {
         if (new_shape.len == 0) return Error.InvalidShape;
         var total: usize = 1;
         for (new_shape) |dim| total *= dim;
-        if (total != self.shape.totalSize()) return Error.InvalidShape;
+        const self_size = try self.shape.totalSize();
+        if (total != self_size) return Error.InvalidShape;
         const new_sh = try Shape.init(self.allocator, new_shape);
         self.retain();
         self.markShared();
@@ -540,7 +552,7 @@ pub const Tensor = struct {
             }
         }
         const result = try init(allocator, new_dims);
-        const new_size = result.shape.totalSize();
+        const new_size = try result.shape.totalSize();
         var out_idx: usize = 0;
         while (out_idx < new_size) : (out_idx += 1) {
             var max_val: f32 = -math.inf(f32);
@@ -591,7 +603,7 @@ pub const Tensor = struct {
             }
         }
         const result = try init(allocator, new_dims);
-        const new_size = result.shape.totalSize();
+        const new_size = try result.shape.totalSize();
         var out_idx: usize = 0;
         while (out_idx < new_size) : (out_idx += 1) {
             var min_val: f32 = math.inf(f32);
@@ -629,7 +641,7 @@ pub const Tensor = struct {
             }
         }
         const result = try init(allocator, new_dims);
-        const new_size = result.shape.totalSize();
+        const new_size = try result.shape.totalSize();
         var out_idx: usize = 0;
         while (out_idx < new_size) : (out_idx += 1) {
             var total: f32 = 0.0;
@@ -1103,7 +1115,7 @@ pub const Tensor = struct {
             }
         }
         const result = try init(allocator, new_dims);
-        const new_size = result.shape.totalSize();
+        const new_size = try result.shape.totalSize();
         var out_idx: usize = 0;
         while (out_idx < new_size) : (out_idx += 1) {
             var max_idx: usize = 0;
@@ -1204,7 +1216,7 @@ pub const Tensor = struct {
             }
         }
         const result = try init(allocator, new_dims);
-        const new_size = result.shape.totalSize();
+        const new_size = try result.shape.totalSize();
         var out_idx: usize = 0;
         while (out_idx < new_size) : (out_idx += 1) {
             var min_idx: usize = 0;

@@ -69,11 +69,12 @@ pub const MGT = struct {
             .anchors = anch_map,
             .allocated_strings = allocated,
             .allocator = allocator,
-            .vocab_size = 50000,
+            .vocab_size = next_id,
             .next_token_id = next_id,
         };
 
         try mgt.initMorphemes();
+        mgt.vocab_size = mgt.next_token_id;
 
         for (anchors) |anch| {
             if (mgt.token_to_id.get(anch)) |tid| {

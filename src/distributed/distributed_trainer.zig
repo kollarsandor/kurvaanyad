@@ -171,9 +171,11 @@ pub const DistributedTrainer = struct {
         const empty_vocab: []const []const u8 = &.{};
         const empty_anchors: []const []const u8 = &.{};
         const tokenizer = try MGT.init(allocator, empty_vocab, empty_anchors);
+        const per_layer = std.math.mul(usize, model_dim, num_layers) catch return error.Overflow;
+        const param_size = std.math.mul(usize, per_layer, DistributedTrainerConfig.GRADIENT_MULTIPLIER) catch return error.Overflow;
         const optimizer = try SFD.init(
             allocator,
-            model_dim * num_layers * DistributedTrainerConfig.GRADIENT_MULTIPLIER,
+            param_size,
         );
 
         return DistributedTrainer{
@@ -261,7 +263,8 @@ pub const DistributedTrainer = struct {
 
         try initializeTrainingGraph(training_graph, model_dim, num_layers, allocator);
 
-        const gradient_size = model_dim * num_layers * DistributedTrainerConfig.GRADIENT_MULTIPLIER;
+        const gradient_per_layer = std.math.mul(usize, model_dim, num_layers) catch return error.Overflow;
+        const gradient_size = std.math.mul(usize, gradient_per_layer, DistributedTrainerConfig.GRADIENT_MULTIPLIER) catch return error.Overflow;
         const quantum_gradient_accumulator = try allocator.alloc(f64, gradient_size);
         @memset(quantum_gradient_accumulator, 0.0);
 
