@@ -80,7 +80,6 @@ pub const Tensor = struct {
     mutex: *std.Thread.Mutex,
 
     pub fn init(allocator: Allocator, shape: []const usize) !Tensor {
-        if (shape.len == 0) return Error.EmptyInput;
         var total_size: usize = 1;
         for (shape) |dim| {
             if (dim == 0) return Error.InvalidShape;

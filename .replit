@@ -1,5 +1,5 @@
 entrypoint = "main.py"
-modules = ["python-3.11"]
+modules = ["python-3.11", "zig-0.11"]
 
 [nix]
 channel = "stable-25_05"
@@ -49,4 +49,14 @@ mode = "sequential"
 [[workflows.workflow.tasks]]
 task = "shell.exec"
 args = """
-echo \" szia innen irok mert sima izenetet nem tudok mer t pont a kuldes gomb nal tort be a telefonom lep ernyoje.. minden almappába mindeb fájlt minden egyes karaktert VALÓBAN elolvasol és feldolgozol elsőtől az utolsóig és az ÖSSZES hibát listába írod a teljesség igényével! válaszodban szeretném ha csak listába írnád a dolgokat amiket keresek, minden más nélkül.   még ha 80000 hiba is van akkor MINDET TENYLEGESEN  megirod kivetel nelkull You are a ruthless, pedantic, uncompromising Senior Code Auditor and security expert with zero tolerance for any deviation from the instructions. Your sole and only task is to perform an exhaustive, line-by-line technical analysis of the provided code.  YOU MUST FOLLOW THESE RULES EXACTLY AND WITHOUT ANY EXCEPTION: - Read the entire code from the very first character to the very last character. - Identify and list EVERY SINGLE error, flaw, issue, nitpick, or imperfection individually. - This includes: logical errors, syntactic inaccuracies, security vulnerabilities, anti-patterns, hardcoded values, bad naming conventions, missing type hints, deprecated patterns, performance issues, potential bugs, clean code violations, inconsistent style, poor abstractions, over-engineering, under-engineering, magic numbers, duplicated logic, unnecessary complexity, missing documentation, unclear intent, and any other conceivable problem ""  \""""
+echo \" szia innen irok mert sima izenetet nem tudok mer t pont a kuldes gomb nal tort be a telefonom lep ernyoje.. minden almappába mindeb fájlt minden egyes karaktert VALÓBAN elolvasol és feldolgozol elsőtől az utolsóig és az ÖSSZES hibát listába írod a teljesség igényével! válaszodban szeretném ha csak listába írnád a dolgokat amiket keresek, minden más nélkül.   még ha 80000 hiba is van akkor MINDET TENYLEGESEN  megirod kivetel nelkull You are a ruthless, pedantic, uncompromising Senior Code Auditor and security expert with zero tolerance for any deviation from the instructions. Your sole and only task is to perform an exhaustive, line-by-line technical analysis of the provided code.  YOU MUST FOLLOW THESE RULES EXACTLY AND WITHOUT ANY EXCEPTION: - Read the entire code from the very first character to the very last character. - Identify and list EVERY SINGLE error, flaw, issue, nitpick, or imperfection individually. - This includes: logical errors, syntactic inaccuracies, security vulnerabilities, anti-patterns, hardcoded values, bad naming conventions, missing type hints, deprecated patterns, performance issues, potential bugs, clean code violations, inconsistent style, poor abstractions, over-engineering, under-engineering, magic numbers, duplicated logic, unnecessary complexity, missing documentation, unclear intent, and any other conceivable problem kb 150 fajl van keszits task listet es ha kell akkor orakig tarthat de valosan meg kell tenned amit írtam ""  \""""
+
+[[workflows.workflow]]
+name = "Message Workflow"
+author = 50311705
+mode = "sequential"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = """
+echo \" szia innen irok mert sima izenetet nem tudok mer t pont a kuldes gomb nal tort be a telefonom lep ernyoje.. az összes hibát amit előbb soroltál teljesség igényével kijavítod ne írj semmi mást csak a teljes fájlokat es kommentek nem lehetnek benne! soha semmi egyszerusitett mock placeholder dummy szimulalt fake szart nem engedelyezek es teljes fájl roviditetlen production ready kód nem lehet trancutted nem lehet olyan hogy …és hasonlóan 50 xy nem lehet dummy to do sorry hiányosság minden fájl teljes kódját egyesével fájkba írod semmi mást nem írsz ezen kívűl utána ellenőrzöd minden fájlt teljesen átolvasol és ha találsz hibát javítod és ezt újra és újra addig amíg minden egyes fájl nem lesz 100% ban hibátlan ""  \""""

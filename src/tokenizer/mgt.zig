@@ -677,9 +677,8 @@ pub const MGT = struct {
     }
 
     pub fn validateTokens(self: *MGT, tokens: []const u32) bool {
-        const max_token = self.vocab_size;
         for (tokens) |tok| {
-            if (tok > max_token) return false;
+            if (tok >= self.next_token_id) return false;
         }
         return true;
     }
