@@ -1685,7 +1685,7 @@ pub const IBMQuantumClient = struct {
     }
 
     pub fn authenticate(self: *Self) !void {
-        var prng = std.rand.DefaultPrng.init(@intCast(std.time.nanoTimestamp()));
+        var prng = std.rand.DefaultPrng.init(@truncate(u64, @bitCast(u128, std.time.nanoTimestamp())));
         const random = prng.random();
 
         var token_buf: [QuantumConfig.TOKEN_LENGTH]u8 = undefined;
@@ -1695,7 +1695,7 @@ pub const IBMQuantumClient = struct {
         }
 
         self.access_token = try self.allocator.dupe(u8, &token_buf);
-        self.token_expiry = @as(i64, @truncate(std.time.nanoTimestamp())) +| QuantumConfig.TOKEN_VALIDITY_MS;
+        self.token_expiry = @truncate(i64, std.time.nanoTimestamp()) +| QuantumConfig.TOKEN_VALIDITY_MS;
 
         var session_buf: [QuantumConfig.SESSION_ID_LENGTH]u8 = undefined;
         for (&session_buf) |*b| {
@@ -1747,7 +1747,7 @@ pub const IBMQuantumClient = struct {
             try self.authenticate();
         }
 
-        var prng = std.rand.DefaultPrng.init(@intCast(std.time.nanoTimestamp()));
+        var prng = std.rand.DefaultPrng.init(@truncate(u64, @bitCast(u128, std.time.nanoTimestamp())));
         const random = prng.random();
 
         var job_id_buf: [QuantumConfig.JOB_ID_LENGTH]u8 = undefined;
@@ -1829,7 +1829,7 @@ pub const IBMQuantumClient = struct {
         var prng = if (options.seed) |s|
             std.rand.DefaultPrng.init(s)
         else
-            std.rand.DefaultPrng.init(@intCast(std.time.nanoTimestamp()));
+            std.rand.DefaultPrng.init(@truncate(u64, @bitCast(u128, std.time.nanoTimestamp())));
         const random = prng.random();
 
         var probabilities = try result.allocator.alloc(f64, dim);
@@ -1903,7 +1903,7 @@ pub const IBMQuantumClient = struct {
         var prng = if (options.seed) |s|
             std.rand.DefaultPrng.init(s)
         else
-            std.rand.DefaultPrng.init(@intCast(std.time.nanoTimestamp()));
+            std.rand.DefaultPrng.init(@truncate(u64, @bitCast(u128, std.time.nanoTimestamp())));
         const random = prng.random();
 
         const n = circuit.num_qubits;

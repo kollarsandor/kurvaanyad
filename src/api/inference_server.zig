@@ -224,7 +224,7 @@ pub const InferenceServer = struct {
     model: ?ModelFormat = null,
     ssi: ?SSI = null,
     start_time: i64,
-    running: std.atomic.Value(bool),
+    running: std.atomic.Atomic(bool),
     rate_limiter: RateLimiter,
     api_key: ?[]const u8,
 
@@ -241,7 +241,7 @@ pub const InferenceServer = struct {
             .allocator = allocator,
             .config = config,
             .start_time = std.time.timestamp(),
-            .running = std.atomic.Value(bool).init(false),
+            .running = std.atomic.Atomic(bool).init(false),
             .rate_limiter = RateLimiter.init(allocator, config.rate_limit_per_minute),
             .api_key = api_key,
         };
@@ -267,12 +267,16 @@ pub const InferenceServer = struct {
 
     pub fn start(self: *InferenceServer) !void {
         const address = try net.Address.parseIp(self.config.host, self.config.port);
-        var server = try address.listen(.{
+        var server = net.StreamServer.init(.{
             .reuse_address = true,
         });
         defer server.deinit();
+        server.listen(address) catch |err| {
+            std.debug.print("Failed to listen: {}\n", .{err});
+            return err;
+        };
 
-        self.running.store(true, .seq_cst);
+        self.running.store(true, .SeqCst);
 
         std.debug.print("Security configuration:\n", .{});
         std.debug.print("   - API key auth: {s}\n", .{if (self.api_key != null) "ENABLED" else "DISABLED"});
@@ -281,30 +285,29 @@ pub const InferenceServer = struct {
         std.debug.print("\n", .{});
         std.debug.print("Inference server listening on {s}:{d}\n", .{self.config.host, self.config.port});
 
-        while (self.running.load(.seq_cst)) {
+        while (self.running.load(.SeqCst)) {
             const connection = server.accept() catch |err| {
                 std.debug.print("Failed to accept connection: {}\n", .{err});
                 continue;
             };
 
-            self.handleConnection(connection) catch |err| {
+            self.handleStreamConnection(connection.stream, connection.address) catch |err| {
                 std.debug.print("Error handling connection: {}\n", .{err});
             };
         }
     }
 
     pub fn stop(self: *InferenceServer) void {
-        self.running.store(false, .seq_cst);
+        self.running.store(false, .SeqCst);
     }
 
-    fn handleConnection(self: *InferenceServer, connection: net.Server.Connection) !void {
-        defer connection.stream.close();
+    fn handleStreamConnection(self: *InferenceServer, stream: net.Stream, client_addr: net.Address) !void {
+        defer stream.close();
 
         var arena = std.heap.ArenaAllocator.init(self.allocator);
         defer arena.deinit();
         const temp_allocator = arena.allocator();
 
-        const client_addr = connection.address;
         var ip_buf: [64]u8 = undefined;
         const ip_len = std.fmt.bufPrint(&ip_buf, "{}", .{client_addr}) catch return;
         const ip_str = try temp_allocator.dupe(u8, ip_len);
@@ -314,7 +317,7 @@ pub const InferenceServer = struct {
         const max_read = @min(buf.len, self.config.max_request_size_bytes);
 
         while (total_read < max_read) {
-            const bytes_read = connection.stream.read(buf[total_read..max_read]) catch break;
+            const bytes_read = stream.read(buf[total_read..max_read]) catch break;
             if (bytes_read == 0) break;
             total_read += bytes_read;
 
@@ -326,7 +329,7 @@ pub const InferenceServer = struct {
         if (total_read == 0) return;
 
         if (total_read >= self.config.max_request_size_bytes) {
-            try self.sendError(connection.stream, "Request too large", 413);
+            try self.sendError(stream, "Request too large", 413);
             return;
         }
 
@@ -344,11 +347,11 @@ pub const InferenceServer = struct {
         const body = if (headers_end + 4 < request_data.len) request_data[headers_end + 4 ..] else "";
 
         if (mem.eql(u8, method, "GET") and mem.eql(u8, path, "/v1/health")) {
-            try self.handleHealth(connection.stream, temp_allocator);
+            try self.handleHealth(stream, temp_allocator);
         } else if (mem.eql(u8, method, "POST") and mem.eql(u8, path, "/v1/inference")) {
             const rate_allowed = self.rate_limiter.checkAndRecord(ip_str) catch false;
             if (!rate_allowed) {
-                try self.sendError(connection.stream, "Rate limit exceeded", 429);
+                try self.sendError(stream, "Rate limit exceeded", 429);
                 std.debug.print("Rate limit exceeded for IP: {s}\n", .{ip_str});
                 return;
             }
@@ -356,15 +359,15 @@ pub const InferenceServer = struct {
             if (self.api_key) |expected_key| {
                 const auth_valid = self.checkAuthorization(headers, expected_key);
                 if (!auth_valid) {
-                    try self.sendError(connection.stream, "Unauthorized - Invalid or missing API key", 401);
+                    try self.sendError(stream, "Unauthorized - Invalid or missing API key", 401);
                     std.debug.print("Unauthorized access attempt from IP: {s}\n", .{ip_str});
                     return;
                 }
             }
 
-            try self.handleInference(connection.stream, body, temp_allocator);
+            try self.handleInference(stream, body, temp_allocator);
         } else {
-            try self.sendNotFound(connection.stream);
+            try self.sendNotFound(stream);
         }
     }
 

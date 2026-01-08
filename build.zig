@@ -21,6 +21,23 @@ pub fn build(b: *std.Build) void {
     const run_step = b.step("run", "Run the JAIDE main executable");
     run_step.dependOn(&run_cmd.step);
 
+    const inference_exe = b.addExecutable(.{
+        .name = "jaide-server",
+        .root_source_file = .{ .path = "src/inference_server_main.zig" },
+        .target = target,
+        .optimize = optimize,
+    });
+    b.installArtifact(inference_exe);
+
+    const run_server_cmd = b.addRunArtifact(inference_exe);
+    run_server_cmd.step.dependOn(b.getInstallStep());
+    if (b.args) |args| {
+        run_server_cmd.addArgs(args);
+    }
+
+    const run_server_step = b.step("run-server", "Run the JAIDE inference server");
+    run_server_step.dependOn(&run_server_cmd.step);
+
     const main_tests = b.addTest(.{
         .root_source_file = .{ .path = "src/main.zig" },
         .target = target,

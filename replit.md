@@ -39,6 +39,15 @@ scripts/
 
 ## Recent Changes
 
+### 2026-01-08 - Zig 0.11.0 Compatibility Fixes (Session 2)
+1. **Method naming**: Fixed `.Release()` → `.release()` across formal_verification.zig and stress_tensor_refcount.zig
+2. **Network API**: Updated inference_server.zig to use `net.StreamServer.init()` + `server.listen(address)` instead of `address.listen()`
+3. **Atomic types**: Changed `std.atomic.Value` → `std.atomic.Atomic` for Zig 0.11.0
+4. **Atomic ordering**: Fixed `.seq_cst` → `.SeqCst` enum case
+5. **Type conversions**: Fixed `@truncate(Type, value)` syntax in quantum_hardware.zig for timestamps
+6. **Build system**: Added `jaide-server` target via new `src/inference_server_main.zig` wrapper
+7. **Build commands**: `zig build run` for main, `zig build run-server` for inference server
+
 ### 2026-01-08 - Critical Security & Memory Safety Fixes
 1. **src/wasm/wasm_bindings.zig**: Fixed use-after-free, race conditions, and copy-vs-pointer bugs
    - Added global_state_mutex for thread-safe access to global state
