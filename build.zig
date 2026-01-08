@@ -6,43 +6,11 @@ pub fn build(b: *std.Build) void {
 
     const main_exe = b.addExecutable(.{
         .name = "jaide",
-        .root_source_file = b.path("src/main.zig"),
+        .root_source_file = .{ .path = "src/main.zig" },
         .target = target,
         .optimize = optimize,
     });
     b.installArtifact(main_exe);
-
-    const distributed_exe = b.addExecutable(.{
-        .name = "jaide-distributed",
-        .root_source_file = b.path("src/main_distributed.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    b.installArtifact(distributed_exe);
-
-    const distributed_futhark_exe = b.addExecutable(.{
-        .name = "jaide-distributed-futhark",
-        .root_source_file = b.path("src/main_distributed_futhark.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    b.installArtifact(distributed_futhark_exe);
-
-    const gpu_exe = b.addExecutable(.{
-        .name = "jaide-gpu",
-        .root_source_file = b.path("src/main_gpu.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    b.installArtifact(gpu_exe);
-
-    const inference_server_exe = b.addExecutable(.{
-        .name = "jaide-inference-server",
-        .root_source_file = b.path("src/api/inference_server.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    b.installArtifact(inference_server_exe);
 
     const run_cmd = b.addRunArtifact(main_exe);
     run_cmd.step.dependOn(b.getInstallStep());
@@ -53,13 +21,8 @@ pub fn build(b: *std.Build) void {
     const run_step = b.step("run", "Run the JAIDE main executable");
     run_step.dependOn(&run_cmd.step);
 
-    const run_distributed_cmd = b.addRunArtifact(distributed_exe);
-    run_distributed_cmd.step.dependOn(b.getInstallStep());
-    const run_distributed_step = b.step("run-distributed", "Run the distributed trainer");
-    run_distributed_step.dependOn(&run_distributed_cmd.step);
-
     const main_tests = b.addTest(.{
-        .root_source_file = b.path("src/main.zig"),
+        .root_source_file = .{ .path = "src/main.zig" },
         .target = target,
         .optimize = optimize,
     });
@@ -68,7 +31,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_main_tests.step);
 
     const tensor_tests = b.addTest(.{
-        .root_source_file = b.path("src/core/tensor.zig"),
+        .root_source_file = .{ .path = "src/core/tensor.zig" },
         .target = target,
         .optimize = optimize,
     });
@@ -77,7 +40,7 @@ pub fn build(b: *std.Build) void {
     tensor_test_step.dependOn(&run_tensor_tests.step);
 
     const memory_tests = b.addTest(.{
-        .root_source_file = b.path("src/core/memory.zig"),
+        .root_source_file = .{ .path = "src/core/memory.zig" },
         .target = target,
         .optimize = optimize,
     });

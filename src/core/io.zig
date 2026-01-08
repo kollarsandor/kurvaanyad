@@ -114,15 +114,15 @@ pub const MMAP = struct {
             }
         }
 
-        var prot_flags: u32 = std.posix.PROT.READ;
+        var prot_flags: u32 = std.os.PROT.READ;
         if (is_writable) {
-            prot_flags |= std.posix.PROT.WRITE;
+            prot_flags |= std.os.PROT.WRITE;
         }
 
         const aligned_size = mem.alignForward(usize, file_size, IoConfig.PAGE_SIZE);
-        const map_type: std.posix.MAP.TYPE = if (is_writable) .SHARED else .PRIVATE;
+        const map_type: std.os.MAP.TYPE = if (is_writable) .SHARED else .PRIVATE;
 
-        const buffer = try std.posix.mmap(
+        const buffer = try std.os.mmap(
             null,
             aligned_size,
             prot_flags,
@@ -145,7 +145,7 @@ pub const MMAP = struct {
         self.mutex.lock();
         defer self.mutex.unlock();
         if (self.buffer) |buf| {
-            std.posix.munmap(buf);
+            std.os.munmap(buf);
             self.buffer = null;
         }
         self.file.close();
@@ -178,7 +178,7 @@ pub const MMAP = struct {
         if (end > buf.len) return IoError.OutOfBounds;
         @memcpy(buf[offset..end], data);
         if (sync_mode == .sync) {
-            try std.posix.msync(buf, .{ .SYNC = true });
+            try std.os.msync(buf, .{ .SYNC = true });
         }
     }
 
@@ -192,7 +192,7 @@ pub const MMAP = struct {
         const new_size = try addChecked(current_size, data.len);
         if (new_size > IoConfig.MAX_FILE_SIZE) return error.FileTooLarge;
 
-        std.posix.munmap(buf);
+        std.os.munmap(buf);
         self.buffer = null;
 
         try self.file.setEndPos(new_size);
@@ -200,10 +200,10 @@ pub const MMAP = struct {
 
         const aligned_size = mem.alignForward(usize, new_size, IoConfig.PAGE_SIZE);
 
-        const new_buf = try std.posix.mmap(
+        const new_buf = try std.os.mmap(
             null,
             aligned_size,
-            std.posix.PROT.READ | std.posix.PROT.WRITE,
+            std.os.PROT.READ | std.os.PROT.WRITE,
             .{ .TYPE = .SHARED },
             self.file.handle,
             0
@@ -217,7 +217,7 @@ pub const MMAP = struct {
         self.mutex.lock();
         defer self.mutex.unlock();
         const buf = self.buffer orelse return IoError.BufferNotMapped;
-        try std.posix.msync(buf, .{ .SYNC = true });
+        try std.os.msync(buf, .{ .SYNC = true });
     }
 
     pub fn size(self: *const MMAP) usize {

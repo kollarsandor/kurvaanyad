@@ -320,20 +320,21 @@ pub const SSI = struct {
     }
 
     pub fn exportToTensor(self: *SSI, allocator: Allocator) !Tensor {
-        const num_segments = self.size;
-        const t = try Tensor.init(allocator, &.{ num_segments, 128 }, f32);
+        const num_segments = if (self.size > 0) self.size else 1;
+        const t = try Tensor.init(allocator, &.{ num_segments, 128 });
         var idx: usize = 0;
         var stack = std.ArrayList(*Node).init(allocator);
         defer stack.deinit();
         if (self.root) |root| try stack.append(root);
-        const data_ptr: [*]f32 = @ptrCast(@alignCast(t.data.ptr));
         while (stack.popOrNull()) |node| {
             if (node.is_leaf and node.segment != null) {
                 const seg = node.segment.?;
                 var i: usize = 0;
                 while (i < seg.tokens.len) : (i += 1) {
                     const tok = seg.tokens[i];
-                    if (i < 128) data_ptr[idx * 128 + i] = @floatFromInt(tok);
+                    if (i < 128 and idx * 128 + i < t.data.len) {
+                        t.data[idx * 128 + i] = @floatFromInt(tok);
+                    }
                 }
                 idx += 1;
             } else if (node.children) |ch| {
@@ -348,20 +349,36 @@ pub const SSI = struct {
     }
 
     pub fn importFromTensor(self: *SSI, t: *const Tensor) !void {
-        self.deinit();
+        if (self.root != null) {
+            recursiveDeinit(self.root.?, self.allocator);
+        }
         self.root = null;
         self.height = 0;
         self.size = 0;
-        const num_segments = t.shape[0];
-        const data_ptr: [*]const f32 = @ptrCast(@alignCast(t.data.ptr));
+        if (t.shape.dims.len < 1) return;
+        const num_segments = t.shape.dims[0];
         var s: usize = 0;
         while (s < num_segments) : (s += 1) {
             var tokens: [128]u32 = undefined;
             var i: usize = 0;
             while (i < 128) : (i += 1) {
-                tokens[i] = @intFromFloat(data_ptr[s * 128 + i]);
+                const idx = s * 128 + i;
+                if (idx < t.data.len) {
+                    const val = t.data[idx];
+                    if (val >= 0 and val < @as(f32, @floatFromInt(std.math.maxInt(u32)))) {
+                        tokens[i] = @intFromFloat(val);
+                    } else {
+                        tokens[i] = 0;
+                    }
+                } else {
+                    tokens[i] = 0;
+                }
             }
-            const position: u64 = @intFromFloat(data_ptr[s * 128 + 127]);
+            const pos_idx = s * 128 + 127;
+            const position: u64 = if (pos_idx < t.data.len and t.data[pos_idx] >= 0)
+                @intFromFloat(t.data[pos_idx])
+            else
+                0;
             try self.addSequence(tokens[0..127], position, false);
         }
     }

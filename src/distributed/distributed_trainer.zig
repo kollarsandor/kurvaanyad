@@ -1444,7 +1444,7 @@ pub const DistributedTrainer = struct {
     }
 
     pub fn getNcclIdFilePath(allocator: Allocator) ![]const u8 {
-        if (std.posix.getenv("NCCL_ID_FILE")) |path| {
+        if (std.os.getenv("NCCL_ID_FILE")) |path| {
             return try allocator.dupe(u8, path);
         }
         return error.NcclIdFileNotConfigured;
@@ -1469,7 +1469,7 @@ pub const DistributedTrainer = struct {
     }
 
     pub fn getCheckpointDir(allocator: Allocator) ![]const u8 {
-        if (std.posix.getenv("CHECKPOINT_DIR")) |dir| {
+        if (std.os.getenv("CHECKPOINT_DIR")) |dir| {
             return try allocator.dupe(u8, dir);
         }
         return try allocator.dupe(u8, DistributedTrainerConfig.DEFAULT_CHECKPOINT_DIR);

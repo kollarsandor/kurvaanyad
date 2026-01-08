@@ -1695,7 +1695,7 @@ pub const IBMQuantumClient = struct {
         }
 
         self.access_token = try self.allocator.dupe(u8, &token_buf);
-        self.token_expiry = std.time.nanoTimestamp() + QuantumConfig.TOKEN_VALIDITY_MS;
+        self.token_expiry = @as(i64, @truncate(std.time.nanoTimestamp())) +| QuantumConfig.TOKEN_VALIDITY_MS;
 
         var session_buf: [QuantumConfig.SESSION_ID_LENGTH]u8 = undefined;
         for (&session_buf) |*b| {

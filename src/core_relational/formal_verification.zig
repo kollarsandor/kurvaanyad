@@ -364,7 +364,7 @@ pub const Term = struct {
     pub fn deinit(self: *Self) void {
         self.allocator.free(self.name);
         for (self.args.items) |arg| {
-            arg.Release();
+            arg.release();
         }
         self.args.deinit();
     }
@@ -428,7 +428,7 @@ pub const Term = struct {
             self.name = try self.allocator.dupe(u8, replacement.name);
             self.kind = replacement.kind;
             for (self.args.items) |arg| {
-                arg.Release();
+                arg.release();
             }
             self.args.clearRetainingCapacity();
             for (replacement.args.items) |arg| {
@@ -627,7 +627,7 @@ pub const Proposition = struct {
 
     pub fn deinit(self: *Self) void {
         for (self.sub_propositions.items) |sub| {
-            sub.Release();
+            sub.release();
         }
         self.sub_propositions.deinit();
         if (self.owns_predicate_name and self.predicate_name.len > 0) {
@@ -637,7 +637,7 @@ pub const Proposition = struct {
             self.allocator.free(bv);
         }
         for (self.terms.items) |term| {
-            term.Release();
+            term.release();
         }
         self.terms.deinit();
     }
@@ -859,7 +859,7 @@ pub const ProofStep = struct {
 
     pub fn deinit(self: *Self) void {
         self.premise_indices.deinit();
-        self.conclusion.Release();
+        self.conclusion.release();
         if (self.owns_justification and self.justification.len > 0) {
             self.allocator.free(self.justification);
         }
@@ -1202,14 +1202,14 @@ pub const FormalProof = struct {
     }
 
     pub fn deinit(self: *Self) void {
-        self.theorem.Release();
+        self.theorem.release();
         for (self.steps.items) |step| {
             step.deinit();
             self.allocator.destroy(step);
         }
         self.steps.deinit();
         for (self.axioms.items) |axiom| {
-            axiom.Release();
+            axiom.release();
         }
         self.axioms.deinit();
     }
@@ -1724,17 +1724,17 @@ pub const HoareTriple = struct {
     }
 
     pub fn deinit(self: *Self) void {
-        self.precondition.Release();
-        self.operation.Release();
-        self.postcondition.Release();
+        self.precondition.release();
+        self.operation.release();
+        self.postcondition.release();
         if (self.frame_condition) |fc| {
-            fc.Release();
+            fc.release();
         }
     }
 
     pub fn setFrameCondition(self: *Self, frame: *Proposition) void {
         if (self.frame_condition) |fc| {
-            fc.Release();
+            fc.release();
         }
         frame.retain();
         self.frame_condition = frame;
@@ -1809,7 +1809,7 @@ pub const HoareLogicVerifier = struct {
         self.total_verifications += 1;
         const triple = self.triples.get(triple_id) orelse return VerificationError.InvalidProofStep;
         var post_clone = try triple.postcondition.clone(self.allocator);
-        defer post_clone.Release();
+        defer post_clone.release();
         try post_clone.substitute(variable, expression);
         const valid = post_clone.equals(triple.precondition);
         if (valid) {
@@ -1936,7 +1936,7 @@ pub const Substitution = struct {
         var iter = self.mappings.iterator();
         while (iter.next()) |entry| {
             self.allocator.free(entry.key_ptr.*);
-            entry.value_ptr.*.Release();
+            entry.value_ptr.*.release();
         }
         self.mappings.deinit();
     }
@@ -1985,7 +1985,7 @@ pub const Substitution = struct {
         while (iter.next()) |entry| {
             const cloned_term = try entry.value_ptr.*.clone(allocator);
             try new_sub.add(entry.key_ptr.*, cloned_term);
-            cloned_term.Release();
+            cloned_term.release();
         }
         return new_sub;
     }
@@ -2006,7 +2006,7 @@ pub const Clause = struct {
 
     pub fn deinit(self: *Self) void {
         for (self.literals.items) |lit| {
-            lit.Release();
+            lit.release();
         }
         self.literals.deinit();
     }
@@ -2086,7 +2086,7 @@ pub const ProofTreeNode = struct {
     }
 
     pub fn deinit(self: *Self) void {
-        self.proposition.Release();
+        self.proposition.release();
         for (self.children.items) |child| {
             child.deinit();
             self.allocator.destroy(child);
@@ -2134,7 +2134,7 @@ pub const TheoremProver = struct {
 
     pub fn deinit(self: *Self) void {
         for (self.axioms.items) |axiom| {
-            axiom.Release();
+            axiom.release();
         }
         self.axioms.deinit();
         for (self.clauses.items) |clause| {
@@ -2202,7 +2202,7 @@ pub const TheoremProver = struct {
         }
         var term_clone = try term.clone(sub.allocator);
         try sub.add(variable.name, term_clone);
-        term_clone.Release();
+        term_clone.release();
         return true;
     }
 
@@ -2245,7 +2245,7 @@ pub const TheoremProver = struct {
 
     pub fn proveByResolution(self: *Self, goal: *Proposition) !bool {
         var negated_goal = try goal.negate(self.allocator);
-        defer negated_goal.Release();
+        defer negated_goal.release();
         var working_set = ArrayList(*Clause).init(self.allocator);
         defer {
             for (working_set.items) |c| {
@@ -2618,11 +2618,11 @@ test "Term creation and operations" {
     const testing = std.testing;
     const allocator = testing.allocator;
     const var_term = try Term.initVariable(allocator, "x");
-    defer var_term.Release();
+    defer var_term.release();
     try testing.expect(var_term.isVariable());
     try testing.expectEqualStrings("x", var_term.name);
     const const_term = try Term.initConstant(allocator, "42");
-    defer const_term.Release();
+    defer const_term.release();
     try testing.expect(!const_term.isVariable());
 }
 
@@ -2630,11 +2630,11 @@ test "Proposition creation and cloning" {
     const testing = std.testing;
     const allocator = testing.allocator;
     const atomic = try Proposition.initAtomic(allocator, "P");
-    defer atomic.Release();
+    defer atomic.release();
     try testing.expectEqual(PropType.ATOMIC, atomic.prop_type);
     try testing.expectEqualStrings("P", atomic.predicate_name);
     const cloned = try atomic.clone(allocator);
-    defer cloned.Release();
+    defer cloned.release();
     try testing.expect(atomic.equals(cloned));
 }
 
@@ -2642,9 +2642,9 @@ test "Proposition negation" {
     const testing = std.testing;
     const allocator = testing.allocator;
     const p = try Proposition.initAtomic(allocator, "P");
-    defer p.Release();
+    defer p.release();
     const not_p = try Proposition.initNegation(allocator, p);
-    defer not_p.Release();
+    defer not_p.release();
     try testing.expectEqual(PropType.NEGATION, not_p.prop_type);
     try testing.expectEqual(@as(usize, 1), not_p.sub_propositions.items.len);
 }
@@ -2653,11 +2653,11 @@ test "Proposition binary operations" {
     const testing = std.testing;
     const allocator = testing.allocator;
     const p = try Proposition.initAtomic(allocator, "P");
-    defer p.Release();
+    defer p.release();
     const q = try Proposition.initAtomic(allocator, "Q");
-    defer q.Release();
+    defer q.release();
     const p_and_q = try Proposition.initBinary(allocator, .CONJUNCTION, p, q);
-    defer p_and_q.Release();
+    defer p_and_q.release();
     try testing.expectEqual(PropType.CONJUNCTION, p_and_q.prop_type);
     try testing.expectEqual(@as(usize, 2), p_and_q.sub_propositions.items.len);
 }
@@ -2666,13 +2666,13 @@ test "Hoare triple creation" {
     const testing = std.testing;
     const allocator = testing.allocator;
     const pre = try Proposition.initTrue(allocator);
-    defer pre.Release();
+    defer pre.release();
     const op = try Proposition.initAtomic(allocator, "assign");
-    defer op.Release();
+    defer op.release();
     const post = try Proposition.initTrue(allocator);
-    defer post.Release();
+    defer post.release();
     const triple = try Proposition.initHoareTriple(allocator, pre, op, post);
-    defer triple.Release();
+    defer triple.release();
     try testing.expectEqual(PropType.HOARE_TRIPLE, triple.prop_type);
     try testing.expectEqual(@as(usize, 3), triple.sub_propositions.items.len);
 }
@@ -2681,7 +2681,7 @@ test "ProofStep creation and verification" {
     const testing = std.testing;
     const allocator = testing.allocator;
     const conclusion = try Proposition.initTrue(allocator);
-    defer conclusion.Release();
+    defer conclusion.release();
     const step = try ProofStep.init(allocator, 1, .AXIOM, conclusion);
     defer {
         step.deinit();
@@ -2697,14 +2697,14 @@ test "FormalProof creation and step addition" {
     const testing = std.testing;
     const allocator = testing.allocator;
     const theorem = try Proposition.initAtomic(allocator, "theorem");
-    defer theorem.Release();
+    defer theorem.release();
     var proof = try FormalProof.init(allocator, 1, theorem);
     defer {
         proof.deinit();
         allocator.destroy(proof);
     }
     const step_conclusion = try Proposition.initTrue(allocator);
-    defer step_conclusion.Release();
+    defer step_conclusion.release();
     const step = try ProofStep.init(allocator, 1, .AXIOM, step_conclusion);
     try proof.addStep(step);
     try testing.expectEqual(@as(usize, 1), proof.stepCount());
@@ -2734,11 +2734,11 @@ test "HoareLogicVerifier creation" {
     var verifier = HoareLogicVerifier.init(allocator);
     defer verifier.deinit();
     const pre = try Proposition.initTrue(allocator);
-    defer pre.Release();
+    defer pre.release();
     const op = try Proposition.initAtomic(allocator, "op");
-    defer op.Release();
+    defer op.release();
     const post = try Proposition.initTrue(allocator);
-    defer post.Release();
+    defer post.release();
     const triple_id = try verifier.createTriple(pre, op, post);
     try testing.expect(triple_id > 0);
     try testing.expectEqual(@as(usize, 1), verifier.count());
@@ -2750,10 +2750,10 @@ test "TheoremProver backward chaining" {
     var prover = TheoremProver.init(allocator);
     defer prover.deinit();
     const axiom = try Proposition.initTrue(allocator);
-    defer axiom.Release();
+    defer axiom.release();
     try prover.addAxiom(axiom);
     const goal = try Proposition.initTrue(allocator);
-    defer goal.Release();
+    defer goal.release();
     const result = try prover.proveByBackwardChaining(goal, 0);
     try testing.expect(result);
 }
@@ -2765,7 +2765,7 @@ test "Clause operations" {
     defer clause.deinit();
     try testing.expect(clause.isEmpty());
     const lit = try Proposition.initAtomic(allocator, "P");
-    defer lit.Release();
+    defer lit.release();
     try clause.addLiteral(lit);
     try testing.expect(!clause.isEmpty());
     try testing.expect(clause.isUnit());

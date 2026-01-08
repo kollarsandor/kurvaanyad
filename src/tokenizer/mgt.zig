@@ -424,7 +424,17 @@ pub const MGT = struct {
         return try tokens.toOwnedSlice();
     }
 
-    const PairKey = struct { byte1: u8, byte2: u8 };
+    const PairKey = struct {
+        byte1: u8,
+        byte2: u8,
+
+        pub fn format(self: @This(), buf: []u8) ![]u8 {
+            if (buf.len < 2) return error.BufferTooSmall;
+            buf[0] = self.byte1;
+            buf[1] = self.byte2;
+            return buf[0..2];
+        }
+    };
     const MergeItem = struct { key: PairKey, freq: u32 };
 
     const LessThanContext = struct {

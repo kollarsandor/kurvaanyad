@@ -1589,13 +1589,13 @@ pub fn memoryPatternVerify(ptr: [*]const u8, size: usize, pattern: []const u8) !
 pub fn virtualMemoryMap(addr: ?*anyopaque, size: usize, prot: u32, flags: u32) !*anyopaque {
     if (size == 0) return error.InvalidSize;
     const hint: ?[*]u8 = if (addr) |a| @ptrCast(a) else null;
-    const mapped = try std.posix.mmap(hint, size, prot, flags, -1, 0);
+    const mapped = try std.os.mmap(hint, size, prot, flags, -1, 0);
     return @ptrCast(mapped.ptr);
 }
 
 pub fn virtualMemoryUnmap(addr: *anyopaque, size: usize) !void {
     if (size == 0) return;
-    try std.posix.munmap(@as([*]u8, @ptrCast(addr))[0..size]);
+    try std.os.munmap(@as([*]u8, @ptrCast(addr))[0..size]);
 }
 
 pub fn protectMemory(addr: *anyopaque, size: usize, prot: u32) !void {
@@ -1607,7 +1607,7 @@ pub fn protectMemory(addr: *anyopaque, size: usize, prot: u32) !void {
     const span = try addChecked(size, delta);
     const aligned_size = mem.alignForward(usize, span, PageSize);
 
-    try std.posix.mprotect(@as([*]align(PageSize) u8, @ptrFromInt(aligned_addr))[0..aligned_size], prot);
+    try std.os.mprotect(@as([*]align(PageSize) u8, @ptrFromInt(aligned_addr))[0..aligned_size], prot);
 }
 
 pub fn lockMemory(addr: *anyopaque, size: usize) !void {
@@ -1619,7 +1619,7 @@ pub fn lockMemory(addr: *anyopaque, size: usize) !void {
     const span = try addChecked(size, delta);
     const aligned_size = mem.alignForward(usize, span, PageSize);
 
-    try std.posix.mlock(@as([*]align(PageSize) u8, @ptrFromInt(aligned_addr))[0..aligned_size]);
+    try std.os.mlock(@as([*]align(PageSize) u8, @ptrFromInt(aligned_addr))[0..aligned_size]);
 }
 
 pub fn unlockMemory(addr: *anyopaque, size: usize) !void {
@@ -1629,7 +1629,7 @@ pub fn unlockMemory(addr: *anyopaque, size: usize) !void {
     const delta = base_addr - aligned_addr;
     const span = try addChecked(size, delta);
     const aligned_size = mem.alignForward(usize, span, PageSize);
-    try std.posix.munlock(@as([*]align(PageSize) u8, @ptrFromInt(aligned_addr))[0..aligned_size]);
+    try std.os.munlock(@as([*]align(PageSize) u8, @ptrFromInt(aligned_addr))[0..aligned_size]);
 }
 
 pub fn adviseMemory(addr: *anyopaque, size: usize, advice: i32) !void {
@@ -1639,7 +1639,7 @@ pub fn adviseMemory(addr: *anyopaque, size: usize, advice: i32) !void {
     const delta = base_addr - aligned_addr;
     const span = try addChecked(size, delta);
     const aligned_size = mem.alignForward(usize, span, PageSize);
-    try std.posix.madvise(@as([*]align(PageSize) u8, @ptrFromInt(aligned_addr))[0..aligned_size], advice);
+    try std.os.madvise(@as([*]align(PageSize) u8, @ptrFromInt(aligned_addr))[0..aligned_size], advice);
 }
 
 pub fn prefetchMemory(addr: *const anyopaque, size: usize) void {

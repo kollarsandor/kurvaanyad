@@ -283,9 +283,13 @@ pub export fn wasmGetRSFLayers() i32 {
     return @intCast(rsf.num_layers);
 }
 
+var cleanup_performed: bool = false;
+
 pub export fn wasmCleanup() void {
     global_state_mutex.lock();
     defer global_state_mutex.unlock();
+
+    if (cleanup_performed) return;
 
     global_mgt = null;
     global_rsf = null;
@@ -295,7 +299,7 @@ pub export fn wasmCleanup() void {
         global_model = null;
     }
 
-    _ = gpa.deinit();
+    cleanup_performed = true;
 }
 
 pub export fn wasmVersion() [*:0]const u8 {

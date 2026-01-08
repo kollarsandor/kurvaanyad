@@ -1257,8 +1257,6 @@ pub const CREVPipeline = struct {
     }
 
     fn computeAnomalyScore(self: *CREVPipeline, triplet: *RelationalTriplet) !f64 {
-        _ = triplet;
-
         var weighted_sum: f64 = 0.0;
         var total_weight: f64 = 0.0;
 
@@ -1266,7 +1264,7 @@ pub const CREVPipeline = struct {
             if (stats.count > 10) {
                 const std_dev = stats.getStdDev();
                 if (std_dev > 0.0) {
-                    const z = @abs(triplet.confidence - stats.avg_confidence) / std_dev;
+                    const z = @fabs(triplet.confidence - stats.avg_confidence) / std_dev;
                     const a = @min(1.0, z / 3.0);
                     const w = 0.3;
                     weighted_sum += a * w;

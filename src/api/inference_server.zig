@@ -231,7 +231,7 @@ pub const InferenceServer = struct {
     pub fn init(allocator: Allocator, config: ServerConfig) !InferenceServer {
         var api_key: ?[]const u8 = null;
         if (config.require_api_key) {
-            if (std.posix.getenv("JAIDE_API_KEY")) |env_key| {
+            if (std.os.getenv("JAIDE_API_KEY")) |env_key| {
                 api_key = try allocator.dupe(u8, env_key);
                 std.debug.print("API key loaded from environment\n", .{});
             }
@@ -617,11 +617,11 @@ pub fn main() !void {
 
     var config = ServerConfig{};
 
-    if (std.posix.getenv("JAIDE_PORT")) |port_str| {
+    if (std.os.getenv("JAIDE_PORT")) |port_str| {
         config.port = std.fmt.parseInt(u16, port_str, 10) catch 8080;
     }
 
-    if (std.posix.getenv("JAIDE_HOST")) |host| {
+    if (std.os.getenv("JAIDE_HOST")) |host| {
         config.host = host;
     }
 

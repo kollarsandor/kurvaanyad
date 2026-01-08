@@ -40,15 +40,15 @@ fn threadWorker(ctx: ThreadContext) void {
             if (rand.boolean()) {
                 std.Thread.yield() catch {};
             }
-            ctx.tensors[tensor_idx].Release();
+            ctx.tensors[tensor_idx].release();
         } else if (op_type < 75) {
             ctx.tensors[tensor_idx].retain();
             ctx.tensors[tensor_idx].retain();
             if (rand.boolean()) {
                 std.Thread.yield() catch {};
             }
-            ctx.tensors[tensor_idx].Release();
-            ctx.tensors[tensor_idx].Release();
+            ctx.tensors[tensor_idx].release();
+            ctx.tensors[tensor_idx].release();
         } else if (op_type < 90) {
             var other_idx = rand.intRangeAtMost(usize, 0, num_tensors - 1);
             if (num_tensors > 1) {
@@ -61,8 +61,8 @@ fn threadWorker(ctx: ThreadContext) void {
             if (rand.boolean()) {
                 std.Thread.yield() catch {};
             }
-            ctx.tensors[tensor_idx].Release();
-            ctx.tensors[other_idx].Release();
+            ctx.tensors[tensor_idx].release();
+            ctx.tensors[other_idx].release();
         } else {
             var local_retains: usize = 0;
             while (local_retains < 5) : (local_retains += 1) {
@@ -73,7 +73,7 @@ fn threadWorker(ctx: ThreadContext) void {
             }
             local_retains = 0;
             while (local_retains < 5) : (local_retains += 1) {
-                ctx.tensors[tensor_idx].Release();
+                ctx.tensors[tensor_idx].release();
             }
         }
 
@@ -236,7 +236,7 @@ test "single tensor retain release" {
     tensor.retain();
     try std.testing.expectEqual(@as(usize, 2), getRefcount(&tensor));
 
-    tensor.Release();
+    tensor.release();
     try std.testing.expectEqual(@as(usize, 1), getRefcount(&tensor));
 }
 
@@ -255,7 +255,7 @@ test "single tensor multiple retains" {
 
     i = 0;
     while (i < 100) : (i += 1) {
-        tensor.Release();
+        tensor.release();
     }
     try std.testing.expectEqual(@as(usize, 1), getRefcount(&tensor));
 }
