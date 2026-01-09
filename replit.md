@@ -39,6 +39,18 @@ scripts/
 
 ## Recent Changes
 
+### 2026-01-09 - Agda Verification Files Final Corrections
+1. **Types.agda FP64-mul overflow**: Fixed Wide128-Max bound to use I64-Min-Abs * Fixed32-32-Scale (= 2^95)
+   - Correctly models Zig's 128-bit widened intermediate semantics
+   - Accepts all valid inputs including negative minimum (-2^63)
+   - check-wide-product-64 computes actual product and compares to Wide128-Max
+2. **SFDVerification.agda bias correction**: Fixed formula to use exact `value / (1 - β^step)`
+   - Removed artificial epsilon inflation from bias correction
+   - Added bias-correction-denom-positive postulate for well-formedness
+   - Step 0 returns value unchanged (no division by zero risk)
+3. **Fixed function naming consistency**: check-wide-product-32 and check-wide-product-64
+4. **Added sqrt postulates**: sqrt-nonnegative, sqrt-monotonic, sqrt-of-zero, sqrt-of-one
+
 ### 2026-01-08 - Zig 0.11.0 Compatibility Fixes (Session 2)
 1. **Method naming**: Fixed `.Release()` → `.release()` across formal_verification.zig and stress_tensor_refcount.zig
 2. **Network API**: Updated inference_server.zig to use `net.StreamServer.init()` + `server.listen(address)` instead of `address.listen()`
