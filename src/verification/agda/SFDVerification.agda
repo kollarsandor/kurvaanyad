@@ -28,6 +28,9 @@ record SFDOptimizer (ParamSize : ℕ) : Set where
     beta2 : ℚ
     eps : ℚ
     clip-threshold : ℚ
+    fisher-decay : ℚ
+    fisher-max : ℚ
+    warmup-steps : ℕ
     step-count : ℕ
 
 open SFDOptimizer
@@ -41,6 +44,9 @@ sfd-init ParamSize = mkSFD
   (mkℚ 999 1000)
   (mkℚ 1 100000000)
   (mkℚ 1 1)
+  (mkℚ 999 1000)
+  (mkℚ 1000000 1)
+  1000
   0
 
 theorem-sfd-init-fisher-ones : ∀ (ParamSize : ℕ) →
@@ -80,24 +86,130 @@ theorem-sfd-update-velocity-size : ∀ {ParamSize : ℕ} →
   Data.Vec.length (sfd-update-velocity beta2 velocity gradients) ≡ ParamSize
 theorem-sfd-update-velocity-size beta2 velocity gradients = refl
 
-sfd-bias-correction : ℕ → ℚ → ℚ → ℚ
-sfd-bias-correction step beta value =
-  value Data.Rational./ (mkℚ 1 1 Data.Rational.- (mkℚ 1 1 Data.Rational.* (mkℚ (+ step) 1)))
+rational-pow : ℚ → ℕ → ℚ
+rational-pow x zero = mkℚ 1 1
+rational-pow x (suc n) = x Data.Rational.* rational-pow x n
 
-theorem-sfd-bias-correction-positive : ∀ (step : ℕ) (beta value : ℚ) →
-  step > 0 →
-  sfd-bias-correction step beta value ≡ value Data.Rational./ (mkℚ 1 1)
-theorem-sfd-bias-correction-positive step beta value step>0 = refl
+oneQ : ℚ
+oneQ = mkℚ 1 1
+
+postulate
+  rational-sqrt-approx : ℚ → ℚ
+  sqrt-nonnegative : ∀ (x : ℚ) → x ℚ.≥ mkℚ 0 1 → rational-sqrt-approx x ℚ.≥ mkℚ 0 1
+  sqrt-monotonic : ∀ (a b : ℚ) → a ℚ.≤ b → rational-sqrt-approx a ℚ.≤ rational-sqrt-approx b
+  sqrt-of-zero : rational-sqrt-approx (mkℚ 0 1) ≡ mkℚ 0 1
+  sqrt-of-one : rational-sqrt-approx oneQ ≡ oneQ
+
+sfd-bias-correction : ℕ → ℚ → ℚ → ℚ
+sfd-bias-correction zero beta value = value
+sfd-bias-correction (suc step) beta value =
+  let beta-power = rational-pow beta (suc step)
+      correction = oneQ Data.Rational.- beta-power
+  in value Data.Rational./ correction
+
+theorem-sfd-bias-correction-step-zero : ∀ (beta value : ℚ) →
+  sfd-bias-correction zero beta value ≡ value
+theorem-sfd-bias-correction-step-zero beta value = refl
+
+postulate
+  bias-correction-denom-positive : ∀ (beta : ℚ) (step : ℕ) →
+    beta ℚ.< oneQ →
+    step ℕ.> 0 →
+    (oneQ Data.Rational.- rational-pow beta step) ℚ.> mkℚ 0 1
+
+sfd-bias-correct : ℚ → ℕ → ℚ → ℚ
+sfd-bias-correct beta zero value = value
+sfd-bias-correct beta (suc step) value = 
+  let beta-power = rational-pow beta (suc step)
+      correction = oneQ Data.Rational.- beta-power
+  in value Data.Rational./ correction
+
+theorem-sfd-bias-correct-identity-at-zero : ∀ (beta : ℚ) (value : ℚ) →
+  sfd-bias-correct beta zero value ≡ value
+theorem-sfd-bias-correct-identity-at-zero beta value = refl
+
+theorem-sfd-bias-correct-formula : ∀ (beta : ℚ) (step : ℕ) (value : ℚ) →
+  sfd-bias-correct beta (suc step) value ≡ 
+    value Data.Rational./ (oneQ Data.Rational.- rational-pow beta (suc step))
+theorem-sfd-bias-correct-formula beta step value = refl
+
+clip-rational : ℚ → ℚ → ℚ
+clip-rational x bound with x Data.Rational.≤? bound
+... | yes _ with (Data.Rational.- bound) Data.Rational.≤? x
+...   | yes _ = x
+...   | no _ = Data.Rational.- bound
+clip-rational x bound | no _ = bound
+
+sfd-update-fisher : ∀ {ParamSize : ℕ} →
+  Vec ℚ ParamSize → Vec ℚ ParamSize → ℚ → ℚ → Vec ℚ ParamSize
+sfd-update-fisher fisher gradients decay fisher-max =
+  let one-minus-decay = mkℚ 1 1 Data.Rational.- decay
+      new-fisher = zipWith (λ f g → decay Data.Rational.* f Data.Rational.+ one-minus-decay Data.Rational.* (g Data.Rational.* g)) fisher gradients
+  in Data.Vec.map (λ f → clip-rational f fisher-max) new-fisher
+
+sfd-warmup-scale : ℕ → ℕ → ℚ → ℚ
+sfd-warmup-scale step warmup-steps base-lr with step <? warmup-steps
+  where open import Data.Nat using (_<?_)
+... | yes _ = base-lr Data.Rational.* mkℚ (+ (suc step)) (suc warmup-steps)
+... | no _ = base-lr
+
+record SFDUpdateResult (ParamSize : ℕ) : Set where
+  constructor mkUpdateResult
+  field
+    updated-params : Vec ℚ ParamSize
+    updated-optimizer : SFDOptimizer ParamSize
 
 sfd-compute-update : ∀ {ParamSize : ℕ} →
-  SFDOptimizer ParamSize → Vec ℚ ParamSize → Vec ℚ ParamSize → Vec ℚ ParamSize
-sfd-compute-update optimizer gradients params = params
+  SFDOptimizer ParamSize → Vec ℚ ParamSize → Vec ℚ ParamSize → SFDUpdateResult ParamSize
+sfd-compute-update optimizer gradients params =
+  let step = suc (step-count optimizer)
+      new-momentum = sfd-update-momentum (beta1 optimizer) (momentum-buffer optimizer) gradients
+      new-velocity = sfd-update-velocity (beta2 optimizer) (velocity-buffer optimizer) gradients
+      new-fisher = sfd-update-fisher (fisher-diag optimizer) gradients (fisher-decay optimizer) (fisher-max optimizer)
+      m-hat = Data.Vec.map (sfd-bias-correct (beta1 optimizer) step) new-momentum
+      v-hat = Data.Vec.map (sfd-bias-correct (beta2 optimizer) step) new-velocity
+      sqrt-v = Data.Vec.map rational-sqrt-approx v-hat
+      eps-val = eps optimizer
+      adaptive-lr-denom = Data.Vec.map (λ sv → sv Data.Rational.+ eps-val) sqrt-v
+      sqrt-fisher = Data.Vec.map rational-sqrt-approx new-fisher
+      fisher-denom = Data.Vec.map (λ sf → sf Data.Rational.+ eps-val) sqrt-fisher
+      updates-raw = zipWith (λ m denom → m Data.Rational./ denom) m-hat adaptive-lr-denom
+      updates-with-fisher = zipWith (λ u fd → u Data.Rational./ fd) updates-raw fisher-denom
+      warmup-lr = sfd-warmup-scale step (warmup-steps optimizer) (mkℚ 1 1)
+      updates-scaled = Data.Vec.map (λ u → warmup-lr Data.Rational.* u) updates-with-fisher
+      clip-val = clip-threshold optimizer
+      clipped = Data.Vec.map (λ u → clip-rational u clip-val) updates-scaled
+      new-params = zipWith (λ p u → p Data.Rational.- u) params clipped
+      new-optimizer = mkSFD new-fisher new-momentum new-velocity
+                            (beta1 optimizer) (beta2 optimizer) (eps optimizer)
+                            (clip-threshold optimizer) (fisher-decay optimizer) (fisher-max optimizer)
+                            (warmup-steps optimizer) step
+  in mkUpdateResult new-params new-optimizer
 
 theorem-sfd-compute-update-preserves-size : ∀ {ParamSize : ℕ} →
   (optimizer : SFDOptimizer ParamSize) →
   (gradients params : Vec ℚ ParamSize) →
-  Data.Vec.length (sfd-compute-update optimizer gradients params) ≡ ParamSize
+  Data.Vec.length (SFDUpdateResult.updated-params (sfd-compute-update optimizer gradients params)) ≡ ParamSize
 theorem-sfd-compute-update-preserves-size optimizer gradients params = refl
+
+theorem-sfd-update-increments-step : ∀ {ParamSize : ℕ} →
+  (optimizer : SFDOptimizer ParamSize) →
+  (gradients params : Vec ℚ ParamSize) →
+  step-count (SFDUpdateResult.updated-optimizer (sfd-compute-update optimizer gradients params)) ≡ suc (step-count optimizer)
+theorem-sfd-update-increments-step optimizer gradients params = refl
+
+theorem-sfd-update-preserves-hyperparams : ∀ {ParamSize : ℕ} →
+  (optimizer : SFDOptimizer ParamSize) →
+  (gradients params : Vec ℚ ParamSize) →
+  let result = SFDUpdateResult.updated-optimizer (sfd-compute-update optimizer gradients params)
+  in beta1 result ≡ beta1 optimizer ∧ 
+     beta2 result ≡ beta2 optimizer ∧
+     eps result ≡ eps optimizer ∧
+     clip-threshold result ≡ clip-threshold optimizer ∧
+     fisher-decay result ≡ fisher-decay optimizer ∧
+     fisher-max result ≡ fisher-max optimizer ∧
+     warmup-steps result ≡ warmup-steps optimizer
+theorem-sfd-update-preserves-hyperparams optimizer gradients params = (refl , refl , refl , refl , refl , refl , refl)
 
 sfd-step : ∀ {ParamSize : ℕ} →
   SFDOptimizer ParamSize → SFDOptimizer ParamSize
@@ -149,9 +261,24 @@ theorem-sfd-adaptive-lr-returns-rational : ∀ (grad-norm param-norm eps : ℚ) 
   sfd-adaptive-lr grad-norm param-norm eps ≡ sfd-adaptive-lr grad-norm param-norm eps
 theorem-sfd-adaptive-lr-returns-rational grad-norm param-norm eps = refl
 
+vec-sum-sq : ∀ {n : ℕ} → Vec ℚ n → ℚ
+vec-sum-sq [] = mkℚ 0 1
+vec-sum-sq (x ∷ xs) = (x Data.Rational.* x) Data.Rational.+ vec-sum-sq xs
+
+spectral-norm-approx : ∀ {n : ℕ} → Vec ℚ n → ℚ
+spectral-norm-approx v = rational-sqrt-approx (vec-sum-sq v)
+
 sfd-spectral-clip : ∀ {ParamSize : ℕ} →
   Vec ℚ ParamSize → ℚ → Vec ℚ ParamSize
-sfd-spectral-clip tensor max-eig = tensor
+sfd-spectral-clip tensor max-eig = 
+  let current-norm = spectral-norm-approx tensor
+      scale-factor = rational-sqrt-approx (max-eig Data.Rational./ (current-norm Data.Rational.+ mkℚ 1 1000000))
+  in scale-if-needed tensor current-norm max-eig scale-factor
+  where
+    scale-if-needed : ∀ {n : ℕ} → Vec ℚ n → ℚ → ℚ → ℚ → Vec ℚ n
+    scale-if-needed v norm max-e scale with max-e Data.Rational.<? norm
+    ... | yes _ = Data.Vec.map (λ x → x Data.Rational.* scale) v
+    ... | no _ = v
 
 theorem-sfd-spectral-clip-preserves-size : ∀ {ParamSize : ℕ} →
   (tensor : Vec ℚ ParamSize) → (max-eig : ℚ) →

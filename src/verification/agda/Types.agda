@@ -42,18 +42,118 @@ Fixed16-16-Scale = 65536
 Fixed8-8-Scale : ℕ
 Fixed8-8-Scale = 256
 
+I16-Max : ℕ
+I16-Max = 32767
+
+I16-Min-Abs : ℕ
+I16-Min-Abs = 32768
+
+I32-Max : ℕ
+I32-Max = 2147483647
+
+I32-Min-Abs : ℕ
+I32-Min-Abs = 2147483648
+
+I64-Max : ℕ
+I64-Max = 9223372036854775807
+
+I64-Min-Abs : ℕ
+I64-Min-Abs = 9223372036854775808
+
+open import Data.Nat using (_<ᵇ_; _≤ᵇ_)
+
+check-i16-overflow : ℤ → Bool
+check-i16-overflow (+ n) = n ≤ᵇ I16-Max
+check-i16-overflow (-[1+ n ]) = n <ᵇ I16-Min-Abs
+
+check-i32-overflow : ℤ → Bool
+check-i32-overflow (+ n) = n ≤ᵇ I32-Max
+check-i32-overflow (-[1+ n ]) = n <ᵇ I32-Min-Abs
+
+check-i64-overflow : ℤ → Bool
+check-i64-overflow (+ n) = n ≤ᵇ I64-Max
+check-i64-overflow (-[1+ n ]) = n <ᵇ I64-Min-Abs
+
+I32-Wide-Max : ℕ
+I32-Wide-Max = I32-Max * I32-Max
+
+I64-Wide-Max : ℕ
+I64-Wide-Max = I64-Max * I64-Max
+
+check-wide-product-32 : ℕ → Bool
+check-wide-product-32 n = n ≤ᵇ I64-Max
+
+Wide128-Max : ℕ
+Wide128-Max = I64-Min-Abs * Fixed32-32-Scale
+
+check-wide-product-64 : ℕ → ℕ → Bool
+check-wide-product-64 abs-a abs-b = 
+  let product = abs-a * abs-b
+  in product ≤ᵇ Wide128-Max
+
+check-i16-in-range : ℤ → Bool
+check-i16-in-range z with z
+... | + n = n ≤ᵇ I16-Max
+... | -[1+ n ] = n <ᵇ I16-Min-Abs
+
+check-i32-in-range : ℤ → Bool
+check-i32-in-range z with z
+... | + n = n ≤ᵇ I32-Max
+... | -[1+ n ] = n <ᵇ I32-Min-Abs
+
+check-i64-in-range : ℤ → Bool
+check-i64-in-range z with z
+... | + n = n ≤ᵇ I64-Max
+... | -[1+ n ] = n <ᵇ I64-Min-Abs
+
 FP16-add : FixedPoint16Value → FixedPoint16Value → FixedPoint16Value ⊎ FixedPointError
-FP16-add (mkFP16 a) (mkFP16 b) = inj₁ (mkFP16 (a Data.Int.+ b))
+FP16-add (mkFP16 a) (mkFP16 b) with check-i16-overflow (a Data.Int.+ b)
+... | true = inj₁ (mkFP16 (a Data.Int.+ b))
+... | false = inj₂ Overflow
 
 FP16-sub : FixedPoint16Value → FixedPoint16Value → FixedPoint16Value ⊎ FixedPointError
-FP16-sub (mkFP16 a) (mkFP16 b) = inj₁ (mkFP16 (a Data.Int.- b))
+FP16-sub (mkFP16 a) (mkFP16 b) with check-i16-overflow (a Data.Int.- b)
+... | true = inj₁ (mkFP16 (a Data.Int.- b))
+... | false = inj₂ Overflow
 
 FP16-mul : FixedPoint16Value → FixedPoint16Value → FixedPoint16Value ⊎ FixedPointError
-FP16-mul (mkFP16 a) (mkFP16 b) = inj₁ (mkFP16 (Data.Int.+ ((∣ a ∣ * ∣ b ∣) / Fixed8-8-Scale)))
+FP16-mul (mkFP16 a) (mkFP16 b) = 
+  let wide = (∣ a ∣ * ∣ b ∣)
+  in if check-wide-i32-overflow wide
+     then let result = wide / Fixed8-8-Scale
+              signed-result = applySign (signMul a b) result
+          in if check-i16-overflow signed-result then inj₁ (mkFP16 signed-result) else inj₂ Overflow
+     else inj₂ Overflow
+
+signZ : ℤ → ℤ
+signZ (+ zero) = + zero
+signZ (+ suc n) = + 1
+signZ (-[1+ n ]) = -[1+ 0 ]
+
+signMul : ℤ → ℤ → ℤ
+signMul a b with signZ a | signZ b
+... | + zero | _ = + zero
+... | _ | + zero = + zero
+... | + suc _ | + suc _ = + 1
+... | -[1+ _ ] | -[1+ _ ] = + 1
+... | + suc _ | -[1+ _ ] = -[1+ 0 ]
+... | -[1+ _ ] | + suc _ = -[1+ 0 ]
+
+applySign : ℤ → ℕ → ℤ
+applySign sign zero = + 0
+applySign sign (suc n) with sign
+... | + _ = + (suc n)
+... | -[1+ _ ] = -[1+ n ]
 
 FP16-div : FixedPoint16Value → FixedPoint16Value → FixedPoint16Value ⊎ FixedPointError
 FP16-div (mkFP16 a) (mkFP16 (+ zero)) = inj₂ DivisionByZero
-FP16-div (mkFP16 a) (mkFP16 b) = inj₁ (mkFP16 (+ 0))
+FP16-div (mkFP16 a) (mkFP16 b) with ∣ b ∣
+... | zero = inj₂ DivisionByZero
+... | suc b' = 
+  let wide = ∣ a ∣ * Fixed8-8-Scale
+      result = wide / suc b'
+      signed-result = applySign (signMul a b) result
+  in if check-i16-overflow signed-result then inj₁ (mkFP16 signed-result) else inj₂ Overflow
 
 theorem-FP16-add-returns-error-or-value : ∀ (a b : FixedPoint16Value) →
   ∃ λ r → FP16-add a b ≡ inj₁ r ⊎ ∃ λ e → FP16-add a b ≡ inj₂ e
@@ -64,17 +164,33 @@ theorem-FP16-div-checks-zero : ∀ (a : FixedPoint16Value) →
 theorem-FP16-div-checks-zero (mkFP16 a) = refl
 
 FP32-add : FixedPoint32Value → FixedPoint32Value → FixedPoint32Value ⊎ FixedPointError
-FP32-add (mkFP32 a) (mkFP32 b) = inj₁ (mkFP32 (a Data.Int.+ b))
+FP32-add (mkFP32 a) (mkFP32 b) with check-i32-overflow (a Data.Int.+ b)
+... | true = inj₁ (mkFP32 (a Data.Int.+ b))
+... | false = inj₂ Overflow
 
 FP32-sub : FixedPoint32Value → FixedPoint32Value → FixedPoint32Value ⊎ FixedPointError
-FP32-sub (mkFP32 a) (mkFP32 b) = inj₁ (mkFP32 (a Data.Int.- b))
+FP32-sub (mkFP32 a) (mkFP32 b) with check-i32-overflow (a Data.Int.- b)
+... | true = inj₁ (mkFP32 (a Data.Int.- b))
+... | false = inj₂ Overflow
 
 FP32-mul : FixedPoint32Value → FixedPoint32Value → FixedPoint32Value ⊎ FixedPointError
-FP32-mul (mkFP32 a) (mkFP32 b) = inj₁ (mkFP32 (Data.Int.+ ((∣ a ∣ * ∣ b ∣) / Fixed16-16-Scale)))
+FP32-mul (mkFP32 a) (mkFP32 b) = 
+  let wide = (∣ a ∣ * ∣ b ∣)
+  in if check-wide-product-32 wide
+     then let result = wide / Fixed16-16-Scale
+              signed-result = applySign (signMul a b) result
+          in if check-i32-overflow signed-result then inj₁ (mkFP32 signed-result) else inj₂ Overflow
+     else inj₂ Overflow
 
 FP32-div : FixedPoint32Value → FixedPoint32Value → FixedPoint32Value ⊎ FixedPointError
 FP32-div (mkFP32 a) (mkFP32 (+ zero)) = inj₂ DivisionByZero
-FP32-div (mkFP32 a) (mkFP32 b) = inj₁ (mkFP32 (+ 0))
+FP32-div (mkFP32 a) (mkFP32 b) with ∣ b ∣
+... | zero = inj₂ DivisionByZero
+... | suc b' = 
+  let wide = ∣ a ∣ * Fixed16-16-Scale
+      result = wide / suc b'
+      signed-result = applySign (signMul a b) result
+  in if check-i32-overflow signed-result then inj₁ (mkFP32 signed-result) else inj₂ Overflow
 
 theorem-FP32-add-returns-error-or-value : ∀ (a b : FixedPoint32Value) →
   ∃ λ r → FP32-add a b ≡ inj₁ r ⊎ ∃ λ e → FP32-add a b ≡ inj₂ e
@@ -93,17 +209,35 @@ theorem-FP32-div-checks-zero : ∀ (a : FixedPoint32Value) →
 theorem-FP32-div-checks-zero (mkFP32 a) = refl
 
 FP64-add : FixedPoint64Value → FixedPoint64Value → FixedPoint64Value ⊎ FixedPointError
-FP64-add (mkFP64 a) (mkFP64 b) = inj₁ (mkFP64 (a Data.Int.+ b))
+FP64-add (mkFP64 a) (mkFP64 b) with check-i64-overflow (a Data.Int.+ b)
+... | true = inj₁ (mkFP64 (a Data.Int.+ b))
+... | false = inj₂ Overflow
 
 FP64-sub : FixedPoint64Value → FixedPoint64Value → FixedPoint64Value ⊎ FixedPointError
-FP64-sub (mkFP64 a) (mkFP64 b) = inj₁ (mkFP64 (a Data.Int.- b))
+FP64-sub (mkFP64 a) (mkFP64 b) with check-i64-overflow (a Data.Int.- b)
+... | true = inj₁ (mkFP64 (a Data.Int.- b))
+... | false = inj₂ Overflow
 
 FP64-mul : FixedPoint64Value → FixedPoint64Value → FixedPoint64Value ⊎ FixedPointError
-FP64-mul (mkFP64 a) (mkFP64 b) = inj₁ (mkFP64 (Data.Int.+ ((∣ a ∣ * ∣ b ∣) / Fixed32-32-Scale)))
+FP64-mul (mkFP64 a) (mkFP64 b) = 
+  let abs-a = ∣ a ∣
+      abs-b = ∣ b ∣
+  in if check-wide-product-64 abs-a abs-b
+     then let wide = abs-a * abs-b
+              result = wide / Fixed32-32-Scale
+              signed-result = applySign (signMul a b) result
+          in if check-i64-in-range signed-result then inj₁ (mkFP64 signed-result) else inj₂ Overflow
+     else inj₂ Overflow
 
 FP64-div : FixedPoint64Value → FixedPoint64Value → FixedPoint64Value ⊎ FixedPointError
 FP64-div (mkFP64 a) (mkFP64 (+ zero)) = inj₂ DivisionByZero
-FP64-div (mkFP64 a) (mkFP64 b) = inj₁ (mkFP64 (+ 0))
+FP64-div (mkFP64 a) (mkFP64 b) with ∣ b ∣
+... | zero = inj₂ DivisionByZero
+... | suc b' = 
+  let wide = ∣ a ∣ * Fixed32-32-Scale
+      result = wide / suc b'
+      signed-result = applySign (signMul a b) result
+  in if check-i64-overflow signed-result then inj₁ (mkFP64 signed-result) else inj₂ Overflow
 
 theorem-FP64-div-checks-zero : ∀ (a : FixedPoint64Value) →
   FP64-div a (mkFP64 (+ zero)) ≡ inj₂ DivisionByZero
