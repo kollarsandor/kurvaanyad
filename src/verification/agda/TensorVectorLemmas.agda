@@ -7,8 +7,9 @@ open import Data.Nat using (ℕ; zero; suc; _+_; _*_; _≤_)
 open import Data.Nat.Properties
 open import Data.Vec using (Vec; []; _∷_; lookup; zipWith; replicate; head; tail; map; foldr)
 open import Data.Vec.Properties
-open import Data.Fin using (Fin; zero; suc; toℕ; fromℕ<)
+open import Data.Fin as F using (Fin; zero; suc; toℕ; fromℕ<; inject+)
 open import Data.Rational as ℚ using (ℚ; _+_; _*_; 0ℚ; 1ℚ)
+open import Data.Rational.Properties as ℚP
 open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; cong₂; module ≡-Reasoning)
 open import Function using (_∘_)
 open ≡-Reasoning
@@ -78,7 +79,7 @@ lemma-vec-sum-replicate {suc n} x = begin
   x ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ (Data.Vec.replicate x)
     ≡⟨ cong (x ℚ.+_) (lemma-vec-sum-replicate {n} x) ⟩
   x ℚ.+ (nat-to-rat n ℚ.* x)
-    ≡⟨ sym (ℚ.*-distribʳ-+ x 1ℚ (nat-to-rat n)) ⟩
+    ≡⟨ sym (ℚP.*-distribʳ-+ x 1ℚ (nat-to-rat n)) ⟩
   (1ℚ ℚ.+ nat-to-rat n) ℚ.* x ∎
 
 lemma-vec-sum-zipWith-add : ∀ {n : ℕ} (v1 v2 : Vec ℚ n) →
@@ -89,15 +90,15 @@ lemma-vec-sum-zipWith-add (x ∷ v1) (y ∷ v2) = begin
   (x ℚ.+ y) ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ (Data.Vec.zipWith ℚ._+_ v1 v2)
     ≡⟨ cong ((x ℚ.+ y) ℚ.+_) (lemma-vec-sum-zipWith-add v1 v2) ⟩
   (x ℚ.+ y) ℚ.+ (Data.Vec.foldr _ ℚ._+_ 0ℚ v1 ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ v2)
-    ≡⟨ ℚ.+-assoc (x ℚ.+ y) (Data.Vec.foldr _ ℚ._+_ 0ℚ v1) (Data.Vec.foldr _ ℚ._+_ 0ℚ v2) ⟩
-  x ℚ.+ y ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ v1 ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ v2
-    ≡⟨ cong (_ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ v2) (sym (ℚ.+-assoc x y (Data.Vec.foldr _ ℚ._+_ 0ℚ v1))) ⟩
+    ≡⟨ ℚP.+-assoc (x ℚ.+ y) (Data.Vec.foldr _ ℚ._+_ 0ℚ v1) (Data.Vec.foldr _ ℚ._+_ 0ℚ v2) ⟩
+  ((x ℚ.+ y) ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ v1) ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ v2
+    ≡⟨ cong (ℚ._+ Data.Vec.foldr _ ℚ._+_ 0ℚ v2) (sym (ℚP.+-assoc x y (Data.Vec.foldr _ ℚ._+_ 0ℚ v1))) ⟩
   (x ℚ.+ (y ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ v1)) ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ v2
-    ≡⟨ cong (λ w → (x ℚ.+ w) ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ v2) (ℚ.+-comm y (Data.Vec.foldr _ ℚ._+_ 0ℚ v1)) ⟩
+    ≡⟨ cong (λ w → (x ℚ.+ w) ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ v2) (ℚP.+-comm y (Data.Vec.foldr _ ℚ._+_ 0ℚ v1)) ⟩
   (x ℚ.+ (Data.Vec.foldr _ ℚ._+_ 0ℚ v1 ℚ.+ y)) ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ v2
-    ≡⟨ cong (_ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ v2) (ℚ.+-assoc x (Data.Vec.foldr _ ℚ._+_ 0ℚ v1) y) ⟩
+    ≡⟨ cong (ℚ._+ Data.Vec.foldr _ ℚ._+_ 0ℚ v2) (ℚP.+-assoc x (Data.Vec.foldr _ ℚ._+_ 0ℚ v1) y) ⟩
   (x ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ v1 ℚ.+ y) ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ v2
-    ≡⟨ sym (ℚ.+-assoc (x ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ v1) y (Data.Vec.foldr _ ℚ._+_ 0ℚ v2)) ⟩
+    ≡⟨ sym (ℚP.+-assoc (x ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ v1) y (Data.Vec.foldr _ ℚ._+_ 0ℚ v2)) ⟩
   x ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ v1 ℚ.+ (y ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ v2) ∎
 
 lemma-vec-sum-map : ∀ {n : ℕ} (f : ℚ → ℚ) (v : Vec ℚ n)
@@ -113,12 +114,12 @@ lemma-vec-sum-map f (x ∷ v) distrib zero-map = begin
 
 lemma-vec-sum-scalar-mul : ∀ {n : ℕ} (k : ℚ) (v : Vec ℚ n) →
   Data.Vec.foldr _ ℚ._+_ 0ℚ (Data.Vec.map (k ℚ.*_) v) ≡ k ℚ.* Data.Vec.foldr _ ℚ._+_ 0ℚ v
-lemma-vec-sum-scalar-mul k [] = sym (ℚ.*-zeroʳ k)
+lemma-vec-sum-scalar-mul k [] = sym (ℚP.*-zeroʳ k)
 lemma-vec-sum-scalar-mul k (x ∷ v) = begin
   (k ℚ.* x) ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ (Data.Vec.map (k ℚ.*_) v)
     ≡⟨ cong ((k ℚ.* x) ℚ.+_) (lemma-vec-sum-scalar-mul k v) ⟩
   (k ℚ.* x) ℚ.+ (k ℚ.* Data.Vec.foldr _ ℚ._+_ 0ℚ v)
-    ≡⟨ sym (ℚ.*-distribˡ-+ k x (Data.Vec.foldr _ ℚ._+_ 0ℚ v)) ⟩
+    ≡⟨ sym (ℚP.*-distribˡ-+ k x (Data.Vec.foldr _ ℚ._+_ 0ℚ v)) ⟩
   k ℚ.* (x ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ v) ∎
 
 rat-power : ℚ → ℕ → ℚ
@@ -138,15 +139,15 @@ lemma-vec-prod-zipWith-mul (x ∷ v1) (y ∷ v2) = begin
   (x ℚ.* y) ℚ.* Data.Vec.foldr _ ℚ._*_ 1ℚ (Data.Vec.zipWith ℚ._*_ v1 v2)
     ≡⟨ cong ((x ℚ.* y) ℚ.*_) (lemma-vec-prod-zipWith-mul v1 v2) ⟩
   (x ℚ.* y) ℚ.* (Data.Vec.foldr _ ℚ._*_ 1ℚ v1 ℚ.* Data.Vec.foldr _ ℚ._*_ 1ℚ v2)
-    ≡⟨ ℚ.*-assoc (x ℚ.* y) (Data.Vec.foldr _ ℚ._*_ 1ℚ v1) (Data.Vec.foldr _ ℚ._*_ 1ℚ v2) ⟩
+    ≡⟨ ℚP.*-assoc (x ℚ.* y) (Data.Vec.foldr _ ℚ._*_ 1ℚ v1) (Data.Vec.foldr _ ℚ._*_ 1ℚ v2) ⟩
   x ℚ.* y ℚ.* Data.Vec.foldr _ ℚ._*_ 1ℚ v1 ℚ.* Data.Vec.foldr _ ℚ._*_ 1ℚ v2
-    ≡⟨ cong (_ℚ.* Data.Vec.foldr _ ℚ._*_ 1ℚ v2) (sym (ℚ.*-assoc x y (Data.Vec.foldr _ ℚ._*_ 1ℚ v1))) ⟩
+    ≡⟨ cong (ℚ._* Data.Vec.foldr _ ℚ._*_ 1ℚ v2) (sym (ℚP.*-assoc x y (Data.Vec.foldr _ ℚ._*_ 1ℚ v1))) ⟩
   (x ℚ.* (y ℚ.* Data.Vec.foldr _ ℚ._*_ 1ℚ v1)) ℚ.* Data.Vec.foldr _ ℚ._*_ 1ℚ v2
-    ≡⟨ cong (λ w → (x ℚ.* w) ℚ.* Data.Vec.foldr _ ℚ._*_ 1ℚ v2) (ℚ.*-comm y (Data.Vec.foldr _ ℚ._*_ 1ℚ v1)) ⟩
+    ≡⟨ cong (λ w → (x ℚ.* w) ℚ.* Data.Vec.foldr _ ℚ._*_ 1ℚ v2) (ℚP.*-comm y (Data.Vec.foldr _ ℚ._*_ 1ℚ v1)) ⟩
   (x ℚ.* (Data.Vec.foldr _ ℚ._*_ 1ℚ v1 ℚ.* y)) ℚ.* Data.Vec.foldr _ ℚ._*_ 1ℚ v2
-    ≡⟨ cong (_ℚ.* Data.Vec.foldr _ ℚ._*_ 1ℚ v2) (ℚ.*-assoc x (Data.Vec.foldr _ ℚ._*_ 1ℚ v1) y) ⟩
+    ≡⟨ cong (ℚ._* Data.Vec.foldr _ ℚ._*_ 1ℚ v2) (ℚP.*-assoc x (Data.Vec.foldr _ ℚ._*_ 1ℚ v1) y) ⟩
   (x ℚ.* Data.Vec.foldr _ ℚ._*_ 1ℚ v1 ℚ.* y) ℚ.* Data.Vec.foldr _ ℚ._*_ 1ℚ v2
-    ≡⟨ sym (ℚ.*-assoc (x ℚ.* Data.Vec.foldr _ ℚ._*_ 1ℚ v1) y (Data.Vec.foldr _ ℚ._*_ 1ℚ v2)) ⟩
+    ≡⟨ sym (ℚP.*-assoc (x ℚ.* Data.Vec.foldr _ ℚ._*_ 1ℚ v1) y (Data.Vec.foldr _ ℚ._*_ 1ℚ v2)) ⟩
   x ℚ.* Data.Vec.foldr _ ℚ._*_ 1ℚ v1 ℚ.* (y ℚ.* Data.Vec.foldr _ ℚ._*_ 1ℚ v2) ∎
 
 lemma-vec-all-elements-equal : ∀ {n : ℕ} (v : Vec ℚ n) (x : ℚ)
@@ -192,12 +193,12 @@ lemma-vec-map-++-distrib : ∀ {m n : ℕ} {A B : Set} (f : A → B) (v1 : Vec A
 lemma-vec-map-++-distrib f [] v2 = refl
 lemma-vec-map-++-distrib f (x ∷ v1) v2 = cong (f x ∷_) (lemma-vec-map-++-distrib f v1 v2)
 
+inject₁-helper : ∀ {n} → Fin n → Fin (n + 1)
+inject₁-helper {suc n} zero = zero
+inject₁-helper {suc n} (suc i) = suc (inject₁-helper i)
+
 lemma-vec-lookup-++ : ∀ {m n : ℕ} {A : Set} (v1 : Vec A m) (v2 : Vec A n) (i : Fin m) →
-  Data.Vec.lookup (inject₁ i) (v1 Data.Vec.++ v2) ≡ Data.Vec.lookup i v1
-  where
-    inject₁ : ∀ {n} → Fin n → Fin (suc n)
-    inject₁ zero = zero
-    inject₁ (suc i) = suc (inject₁ i)
+  Data.Vec.lookup (F.inject+ n i) (v1 Data.Vec.++ v2) ≡ Data.Vec.lookup i v1
 lemma-vec-lookup-++ (x ∷ v1) v2 zero = refl
 lemma-vec-lookup-++ (x ∷ v1) v2 (suc i) = lemma-vec-lookup-++ v1 v2 i
 
@@ -209,7 +210,7 @@ lemma-vec-sum-++ (x ∷ v1) v2 = begin
   x ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ (v1 Data.Vec.++ v2)
     ≡⟨ cong (x ℚ.+_) (lemma-vec-sum-++ v1 v2) ⟩
   x ℚ.+ (Data.Vec.foldr _ ℚ._+_ 0ℚ v1 ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ v2)
-    ≡⟨ sym (ℚ.+-assoc x (Data.Vec.foldr _ ℚ._+_ 0ℚ v1) (Data.Vec.foldr _ ℚ._+_ 0ℚ v2)) ⟩
+    ≡⟨ sym (ℚP.+-assoc x (Data.Vec.foldr _ ℚ._+_ 0ℚ v1) (Data.Vec.foldr _ ℚ._+_ 0ℚ v2)) ⟩
   (x ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ v1) ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ v2 ∎
 
 lemma-vec-dot-product : ∀ {n : ℕ} (v1 v2 : Vec ℚ n) →
@@ -217,9 +218,9 @@ lemma-vec-dot-product : ∀ {n : ℕ} (v1 v2 : Vec ℚ n) →
   Data.Vec.foldr _ ℚ._+_ 0ℚ (Data.Vec.zipWith ℚ._*_ v2 v1)
 lemma-vec-dot-product v1 v2 = begin
   Data.Vec.foldr _ ℚ._+_ 0ℚ (Data.Vec.zipWith ℚ._*_ v1 v2)
-    ≡⟨ cong (Data.Vec.foldr _ ℚ._+_ 0ℚ) (lemma-vec-zipWith-extensionality ℚ._*_ (flip ℚ._*_) v1 v2 ℚ.*-comm) ⟩
+    ≡⟨ cong (Data.Vec.foldr _ ℚ._+_ 0ℚ) (lemma-vec-zipWith-extensionality ℚ._*_ (flip ℚ._*_) v1 v2 ℚP.*-comm) ⟩
   Data.Vec.foldr _ ℚ._+_ 0ℚ (Data.Vec.zipWith (flip ℚ._*_) v1 v2)
-    ≡⟨ cong (Data.Vec.foldr _ ℚ._+_ 0ℚ) (sym (Data.Vec.Properties.zipWith-comm ℚ._*_ ℚ.*-comm v2 v1)) ⟩
+    ≡⟨ cong (Data.Vec.foldr _ ℚ._+_ 0ℚ) (sym (Data.Vec.Properties.zipWith-comm ℚ._*_ ℚP.*-comm v2 v1)) ⟩
   Data.Vec.foldr _ ℚ._+_ 0ℚ (Data.Vec.zipWith ℚ._*_ v2 v1) ∎
   where
     flip : {A B C : Set} → (A → B → C) → B → A → C
@@ -228,12 +229,12 @@ lemma-vec-dot-product v1 v2 = begin
 lemma-vec-dot-product-replicate-left : ∀ {n : ℕ} (x : ℚ) (v : Vec ℚ n) →
   Data.Vec.foldr _ ℚ._+_ 0ℚ (Data.Vec.zipWith ℚ._*_ (Data.Vec.replicate x) v) ≡
   x ℚ.* Data.Vec.foldr _ ℚ._+_ 0ℚ v
-lemma-vec-dot-product-replicate-left {zero} x [] = sym (ℚ.*-zeroʳ x)
+lemma-vec-dot-product-replicate-left {zero} x [] = sym (ℚP.*-zeroʳ x)
 lemma-vec-dot-product-replicate-left {suc n} x (y ∷ v) = begin
   (x ℚ.* y) ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ (Data.Vec.zipWith ℚ._*_ (Data.Vec.replicate x) v)
     ≡⟨ cong ((x ℚ.* y) ℚ.+_) (lemma-vec-dot-product-replicate-left x v) ⟩
   (x ℚ.* y) ℚ.+ (x ℚ.* Data.Vec.foldr _ ℚ._+_ 0ℚ v)
-    ≡⟨ sym (ℚ.*-distribˡ-+ x y (Data.Vec.foldr _ ℚ._+_ 0ℚ v)) ⟩
+    ≡⟨ sym (ℚP.*-distribˡ-+ x y (Data.Vec.foldr _ ℚ._+_ 0ℚ v)) ⟩
   x ℚ.* (y ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ v) ∎
 
 lemma-vec-dot-product-replicate-right : ∀ {n : ℕ} (v : Vec ℚ n) (x : ℚ) →
@@ -245,7 +246,7 @@ lemma-vec-dot-product-replicate-right v x = begin
   Data.Vec.foldr _ ℚ._+_ 0ℚ (Data.Vec.zipWith ℚ._*_ (Data.Vec.replicate x) v)
     ≡⟨ lemma-vec-dot-product-replicate-left x v ⟩
   x ℚ.* Data.Vec.foldr _ ℚ._+_ 0ℚ v
-    ≡⟨ ℚ.*-comm x (Data.Vec.foldr _ ℚ._+_ 0ℚ v) ⟩
+    ≡⟨ ℚP.*-comm x (Data.Vec.foldr _ ℚ._+_ 0ℚ v) ⟩
   Data.Vec.foldr _ ℚ._+_ 0ℚ v ℚ.* x ∎
 
 lemma-vec-dot-product-zero-left : ∀ {n : ℕ} (v : Vec ℚ n) →

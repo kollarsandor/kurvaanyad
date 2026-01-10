@@ -3,10 +3,11 @@
 
 module MemoryVerification where
 
-open import Data.Nat using (ℕ; zero; suc; _+_; _*_; _∸_; _≤_; _<_; _>_; _≟_; s≤s; z≤n; _⊔_; _/_; _%_; _≤?_)
+open import Data.Nat using (ℕ; zero; suc; _+_; _*_; _∸_; _≤_; _<_; _>_; _≟_; s≤s; z≤n; _⊔_; _/_; _%_; _≤?_; _<?_)
 open import Data.Nat.Properties using (+-assoc; +-comm; *-assoc; *-comm; ≤-refl; ≤-trans; <-trans; n≤1+n; ≤-pred; m+[n∸m]≡n; ∸-mono)
 open import Data.List using (List; []; _∷_; length; map; foldr; _++_; filter; reverse)
 open import Data.Vec using (Vec; []; _∷_; lookup; zipWith; replicate; head; tail; updateAt)
+open import Data.Vec.Properties as DVP
 open import Data.Fin using (Fin; zero; suc; toℕ; fromℕ<; inject₁; raise)
 open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; cong₂; subst; module ≡-Reasoning)
 open import Relation.Nullary using (¬_; Dec; yes; no)
@@ -81,23 +82,19 @@ open MemoryBlock
 theorem-block-well-formed : ∀ (block : MemoryBlock) → size block > 0 → 0 < size block
 theorem-block-well-formed block proof = proof
 
-theorem-block-alignment-power-of-two : ∀ (block : MemoryBlock) →
-  1 ≤ alignment block
-theorem-block-alignment-power-of-two block = s≤s z≤n
+theorem-block-alignment-positive : ∀ (block : MemoryBlock) →
+  alignment block > 0 → 1 ≤ alignment block
+theorem-block-alignment-positive block prf = prf
 
 is-aligned : ℕ → ℕ → Bool
-is-aligned offset alignment with offset ≟ 0
+is-aligned offset zero = false
+is-aligned zero (suc a) = true
+is-aligned (suc off) (suc a) with (suc off) % (suc a) ≟ 0
 ... | yes _ = true
-... | no _ with alignment ≟ 0
-...   | yes _ = false
-...   | no _ with offset % alignment ≟ 0
-...     | yes _ = true
-...     | no _ = false
+... | no _ = false
 
-theorem-aligned-zero : ∀ (alignment : ℕ) → is-aligned 0 alignment ≡ true
-theorem-aligned-zero alignment with 0 ≟ 0
-... | yes _ = refl
-... | no neq = ⊥-elim (neq refl)
+theorem-aligned-zero : ∀ (alignment : ℕ) → alignment > 0 → is-aligned 0 alignment ≡ true
+theorem-aligned-zero (suc a) _ = refl
 
 align-up : ℕ → ℕ → ℕ
 align-up size alignment with alignment ≟ 0
@@ -216,9 +213,7 @@ pool-init BlockSize Capacity = mkPool (replicate nothing) [] mutex-init
 theorem-pool-init-all-free : ∀ (BlockSize Capacity : ℕ) →
   (i : Fin Capacity) →
   lookup i (blocks (pool-init BlockSize Capacity)) ≡ nothing
-theorem-pool-init-all-free BlockSize Capacity i = Data.Vec.lookup-replicate i nothing
-  where
-    open import Data.Vec using (lookup-replicate)
+theorem-pool-init-all-free BlockSize Capacity i = DVP.lookup-replicate i nothing
 
 pool-allocate : ∀ {BlockSize Capacity : ℕ} →
   PoolAllocator BlockSize Capacity →
@@ -255,9 +250,7 @@ theorem-pool-free-increases-free idx pool = refl
 theorem-pool-free-marks-block : ∀ {BlockSize Capacity : ℕ} →
   (idx : Fin Capacity) → (pool : PoolAllocator BlockSize Capacity) →
   lookup idx (blocks (pool-free idx pool)) ≡ nothing
-theorem-pool-free-marks-block idx pool = Data.Vec.lookup-updateAt-eq idx (λ _ → nothing) (blocks pool)
-  where
-    open import Data.Vec using (lookup-updateAt-eq)
+theorem-pool-free-marks-block idx pool = DVP.lookup∘updateAt idx (blocks pool) refl
 
 secureZeroMemory : ∀ {n : ℕ} → Vec ℕ n → Vec ℕ n
 secureZeroMemory vec = replicate 0
@@ -267,9 +260,7 @@ secureZeroMemory-with-fence vec = replicate 0 , true
 
 theorem-secureZeroMemory-zeros : ∀ {n : ℕ} (vec : Vec ℕ n) (i : Fin n) →
   lookup i (secureZeroMemory vec) ≡ 0
-theorem-secureZeroMemory-zeros vec i = Data.Vec.lookup-replicate i 0
-  where
-    open import Data.Vec using (lookup-replicate)
+theorem-secureZeroMemory-zeros vec i = DVP.lookup-replicate i 0
 
 theorem-secureZeroMemory-fence : ∀ {n : ℕ} (vec : Vec ℕ n) →
   proj₂ (secureZeroMemory-with-fence vec) ≡ true

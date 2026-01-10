@@ -57,18 +57,18 @@ lemma-shape-size-map f (d ∷ sh) preserves-mul preserves-1 = begin
     ≡⟨ sym (preserves-mul d (shape-size sh)) ⟩
   f (d * shape-size sh) ∎
 
-all-positive : List ℕ → Set
-all-positive [] = ⊤
-all-positive (zero ∷ _) = ⊥
-all-positive (suc d ∷ sh) = all-positive sh
+AllPositive : List ℕ → Set
+AllPositive [] = ⊤
+AllPositive (zero ∷ _) = ⊥
+AllPositive (suc _ ∷ sh) = AllPositive sh
+
+1≤suc*pos : ∀ (d : ℕ) (n : ℕ) → 1 ≤ n → 1 ≤ suc d * n
+1≤suc*pos d n 1≤n = ≤-trans 1≤n (m≤m+n n (d * n))
 
 lemma-shape-size-positive : ∀ (sh : List ℕ) →
-  all-positive sh → shape-size sh > 0
+  AllPositive sh → 1 ≤ shape-size sh
 lemma-shape-size-positive [] _ = s≤s z≤n
-lemma-shape-size-positive (suc d ∷ sh) ap = 
-  let rec = lemma-shape-size-positive sh ap
-      step1 = *-mono-≤ (s≤s z≤n) rec
-  in ≤-trans (s≤s z≤n) step1
+lemma-shape-size-positive (suc d ∷ sh) ap = 1≤suc*pos d (shape-size sh) (lemma-shape-size-positive sh ap)
 
 lemma-shape-size-commutative-factor : ∀ (d1 d2 : ℕ) (sh : List ℕ) →
   shape-size ((d1 * d2) ∷ sh) ≡ shape-size (d1 ∷ d2 ∷ sh)
@@ -82,21 +82,21 @@ lookup-safe [] _ = 0
 lookup-safe (x ∷ xs) zero = x
 lookup-safe (x ∷ xs) (suc i) = lookup-safe xs i
 
-max : ℕ → ℕ → ℕ
-max zero m = m
-max (suc n) zero = suc n
-max (suc n) (suc m) = suc (max n m)
+max-nat : ℕ → ℕ → ℕ
+max-nat zero m = m
+max-nat (suc n) zero = suc n
+max-nat (suc n) (suc m) = suc (max-nat n m)
 
 broadcast-shape : List ℕ → List ℕ → List ℕ
 broadcast-shape [] [] = []
-broadcast-shape (d1 ∷ sh1) (d2 ∷ sh2) = max d1 d2 ∷ broadcast-shape sh1 sh2
+broadcast-shape (d1 ∷ sh1) (d2 ∷ sh2) = max-nat d1 d2 ∷ broadcast-shape sh1 sh2
 broadcast-shape _ _ = []
 
-max-≤-⊔-left : ∀ (a b : ℕ) → max a b ≤ a ⊔ b
-max-≤-⊔-left zero zero = z≤n
-max-≤-⊔-left zero (suc b) = ≤-refl
-max-≤-⊔-left (suc a) zero = ≤-refl
-max-≤-⊔-left (suc a) (suc b) = s≤s (max-≤-⊔-left a b)
+max-≡-⊔ : ∀ (a b : ℕ) → max-nat a b ≡ a ⊔ b
+max-≡-⊔ zero zero = refl
+max-≡-⊔ zero (suc b) = refl
+max-≡-⊔ (suc a) zero = refl
+max-≡-⊔ (suc a) (suc b) = cong suc (max-≡-⊔ a b)
 
 broadcast-shape-same-length : ∀ (sh1 sh2 : List ℕ) →
   length sh1 ≡ length sh2 →
@@ -106,3 +106,27 @@ broadcast-shape-same-length (d1 ∷ sh1) (d2 ∷ sh2) len-eq =
   cong suc (broadcast-shape-same-length sh1 sh2 (suc-injective len-eq))
 broadcast-shape-same-length (d1 ∷ sh1) [] ()
 broadcast-shape-same-length [] (d2 ∷ sh2) ()
+
+lemma-shape-size-monotonic : ∀ (d1 d2 : ℕ) (sh : List ℕ) →
+  d1 ≤ d2 → shape-size (d1 ∷ sh) ≤ shape-size (d2 ∷ sh)
+lemma-shape-size-monotonic d1 d2 sh d1≤d2 = *-mono-≤ d1≤d2 ≤-refl
+
+a≤a⊔b : ∀ (a b : ℕ) → a ≤ a ⊔ b
+a≤a⊔b zero _ = z≤n
+a≤a⊔b (suc a) zero = ≤-refl
+a≤a⊔b (suc a) (suc b) = s≤s (a≤a⊔b a b)
+
+b≤a⊔b : ∀ (a b : ℕ) → b ≤ a ⊔ b
+b≤a⊔b zero b = ≤-refl
+b≤a⊔b (suc a) zero = z≤n
+b≤a⊔b (suc a) (suc b) = s≤s (b≤a⊔b a b)
+
+max-≤-left : ∀ (a b : ℕ) → a ≤ max-nat a b
+max-≤-left zero _ = z≤n
+max-≤-left (suc a) zero = ≤-refl
+max-≤-left (suc a) (suc b) = s≤s (max-≤-left a b)
+
+max-≤-right : ∀ (a b : ℕ) → b ≤ max-nat a b
+max-≤-right zero b = ≤-refl
+max-≤-right (suc a) zero = z≤n
+max-≤-right (suc a) (suc b) = s≤s (max-≤-right a b)
