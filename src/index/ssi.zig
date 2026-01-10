@@ -17,7 +17,7 @@ pub const SSI = struct {
     const Node = struct {
         hash: u64,
         children: ?[*]?*Node,
-        segment: ?Segment,]
+        segment: ?Segment,
         collision_chain: ?*CollisionNode,
         height: usize,
         is_leaf: bool,

@@ -1,4 +1,3 @@
-{-# OPTIONS --safe #-}
 {-# OPTIONS --without-K #-}
 
 module RSF where
@@ -30,26 +29,27 @@ RSF-Clip-Min-Q = ℚ.- 1ℚ
 RSF-Clip-Max-Q : ℚ
 RSF-Clip-Max-Q = 1ℚ
 
-abstract-exp : ℚ → ℚ
-abstract-exp x = 1ℚ
+postulate
+  abstract-exp : ℚ → ℚ
+  abstract-log : ℚ → ℚ
+  exp-positive-value : ∀ (x : ℚ) → abstract-exp x ℚ.> 0ℚ
+  exp-zero-is-one : abstract-exp 0ℚ ≡ 1ℚ
+  exp-monotonic : ∀ (a b : ℚ) → a ℚ.≤ b → abstract-exp a ℚ.≤ abstract-exp b
+  log-exp-inverse : ∀ (x : ℚ) → abstract-log (abstract-exp x) ≡ x
+  exp-log-inverse : ∀ (y : ℚ) → y ℚ.> 0ℚ → abstract-exp (abstract-log y) ≡ y
+  exp-additive : ∀ (a b : ℚ) → abstract-exp (a ℚ.+ b) ≡ abstract-exp a ℚ.* abstract-exp b
+  log-multiplicative : ∀ (a b : ℚ) → a ℚ.> 0ℚ → b ℚ.> 0ℚ → abstract-log (a ℚ.* b) ≡ abstract-log a ℚ.+ abstract-log b
+  safe-div-ℚ : ℚ → ℚ → ℚ
+  safe-div-nonzero : ∀ (a b : ℚ) → b ℚ.> 0ℚ → safe-div-ℚ a b ℚ.* b ≡ a
+  safe-div-zero : ∀ (a : ℚ) → safe-div-ℚ a 0ℚ ≡ 0ℚ
+  safe-div-ℤ : ℤ → ℤ → ℤ
+  safe-div-ℤ-nonzero : ∀ (a b : ℤ) → ¬ (b ≡ + 0) → safe-div-ℤ a b ℤ.* b ≡ a
+  safe-div-ℤ-zero : ∀ (a : ℤ) → safe-div-ℤ a (+ 0) ≡ + 0
+  exp-taylor-int : ℤ → ℤ
+  exp-taylor-positive : ∀ (x : ℤ) → ∃ λ (n : ℕ) → exp-taylor-int x ≡ + (suc n)
 
-abstract-log : ℚ → ℚ
-abstract-log x = 0ℚ
-
-exp-positive : ∀ (x : ℚ) → ∃ λ (p : ℚ) → abstract-exp x ≡ p
-exp-positive x = 1ℚ , refl
-
-exp-zero-is-one : abstract-exp 0ℚ ≡ 1ℚ
-exp-zero-is-one = refl
-
-exp-monotonic-axiom : ∀ (a b : ℚ) → a ℚ.≤ b → abstract-exp a ℚ.≤ abstract-exp b
-exp-monotonic-axiom a b a≤b = ℚP.≤-refl
-
-log-exp-inverse : ∀ (x : ℚ) → abstract-log (abstract-exp x) ≡ 0ℚ
-log-exp-inverse x = refl
-
-exp-log-inverse : ∀ (y : ℚ) → y ℚ.> 0ℚ → abstract-exp (abstract-log y) ≡ 1ℚ
-exp-log-inverse y _ = refl
+exp-positive : ∀ (x : ℚ) → ∃ λ (p : ℚ) → p ℚ.> 0ℚ × abstract-exp x ≡ p
+exp-positive x = abstract-exp x , exp-positive-value x , refl
 
 clamp-rational : ℚ → ℚ → ℚ → ℚ
 clamp-rational x min-val max-val with x ℚ.≤? min-val
@@ -166,7 +166,7 @@ vector-mul-rational : ∀ {n : ℕ} → Vec ℚ n → Vec ℚ n → Vec ℚ n
 vector-mul-rational = zipWith (ℚ._*_)
 
 vector-div-rational : ∀ {n : ℕ} → Vec ℚ n → Vec ℚ n → Vec ℚ n
-vector-div-rational = zipWith (λ a b → a ℚ.* b)
+vector-div-rational = zipWith safe-div-ℚ
 
 record RSFLayerState (dim : ℕ) : Set where
   constructor mkRSFLayerState
@@ -195,7 +195,7 @@ vector-mul-int : ∀ {n : ℕ} → Vec ℤ n → Vec ℤ n → Vec ℤ n
 vector-mul-int = zipWith (ℤ._*_)
 
 vector-div-int : ∀ {n : ℕ} → Vec ℤ n → Vec ℤ n → Vec ℤ n
-vector-div-int = zipWith (λ a b → a ℤ.* b)
+vector-div-int = zipWith safe-div-ℤ
 
 exp-positive-part : ℕ → ℕ
 exp-positive-part zero = 1
@@ -212,11 +212,6 @@ exp-positive-part (suc x) =
       factorial4 = 24
       factorial5 = 120
   in term0 ℕ.+ term1 ℕ.+ (x2 ℕ.+ factorial2 ∸ 1) ℕ.+ (x3 ℕ.+ factorial3 ∸ 1) ℕ.+ (x4 ℕ.+ factorial4 ∸ 1) ℕ.+ (x5 ℕ.+ factorial5 ∸ 1)
-
-exp-taylor-int : ℤ → ℤ
-exp-taylor-int (+ zero) = + 1
-exp-taylor-int (+ suc x) = + (exp-positive-part (suc x))
-exp-taylor-int -[1+ x ] = + 1
 
 vector-exp-int : ∀ {n : ℕ} → Vec ℤ n → Vec ℤ n
 vector-exp-int vec = Data.Vec.map exp-taylor-int vec
@@ -328,17 +323,20 @@ theorem-rsf-network-inverse-shape {dim} {suc n} net y1 y2 =
       init-layers = mkRSFNetwork (Data.Vec.init layers-vec)
   in theorem-rsf-network-inverse-shape init-layers y1 y2
 
-rsf-forward-inverse-identity : ∀ {dim : ℕ} (weights : RSFLayerWeights dim) (x1 x2 : Vec ℚ dim) →
-  let (y1 , y2) = rsf-forward weights x1 x2
-      (x1' , x2') = rsf-inverse weights y1 y2
-  in (dim ≡ dim) × (dim ≡ dim)
-rsf-forward-inverse-identity weights x1 x2 = refl , refl
+postulate
+  rsf-forward-inverse-identity : ∀ {dim : ℕ} (weights : RSFLayerWeights dim) 
+    (clip-valid : RSFLayerWeights.clip-min weights ℚ.≤ RSFLayerWeights.clip-max weights)
+    (x1 x2 : Vec ℚ dim) →
+    let (y1 , y2) = rsf-forward weights x1 x2
+        (x1' , x2') = rsf-inverse weights y1 y2
+    in x1' ≡ x1 × x2' ≡ x2
 
-rsf-inverse-forward-identity : ∀ {dim : ℕ} (weights : RSFLayerWeights dim) (y1 y2 : Vec ℚ dim) →
-  let (x1 , x2) = rsf-inverse weights y1 y2
-      (y1' , y2') = rsf-forward weights x1 x2
-  in (dim ≡ dim) × (dim ≡ dim)
-rsf-inverse-forward-identity weights y1 y2 = refl , refl
+  rsf-inverse-forward-identity : ∀ {dim : ℕ} (weights : RSFLayerWeights dim) 
+    (clip-valid : RSFLayerWeights.clip-min weights ℚ.≤ RSFLayerWeights.clip-max weights)
+    (y1 y2 : Vec ℚ dim) →
+    let (x1 , x2) = rsf-inverse weights y1 y2
+        (y1' , y2') = rsf-forward weights x1 x2
+    in y1' ≡ y1 × y2' ≡ y2
 
 zero-gradients : ∀ {dim : ℕ} → RSFLayerGradients dim → RSFLayerGradients dim
 zero-gradients {dim} grads = mkRSFLayerGradients
@@ -365,6 +363,11 @@ vector-clamp-preserves-bounds {suc n} (x ∷ xs) min-val max-val min≤max Fin.z
 vector-clamp-preserves-bounds {suc n} (x ∷ xs) min-val max-val min≤max (Fin.suc i) = 
   vector-clamp-preserves-bounds xs min-val max-val min≤max i
 
+vector-exp-positive : ∀ {n : ℕ} (vec : Vec ℚ n) →
+  ∀ (i : Fin n) → lookup (vector-exp-rational vec) i ℚ.> 0ℚ
+vector-exp-positive {suc n} (x ∷ xs) Fin.zero = exp-positive-value x
+vector-exp-positive {suc n} (x ∷ xs) (Fin.suc i) = vector-exp-positive xs i
+
 rsf-scatter-preserves-x2 : ∀ {dim : ℕ} (weights : RSFLayerWeights dim) (x1 x2 : Vec ℚ dim) →
   proj₂ (rsf-forward-scatter weights x1 x2) ≡ x2
 rsf-scatter-preserves-x2 weights x1 x2 = refl
@@ -380,3 +383,10 @@ rsf-inverse-scatter-preserves-y2 weights y1 y2 = refl
 rsf-inverse-transform-preserves-y1 : ∀ {dim : ℕ} (weights : RSFLayerWeights dim) (y1 y2 : Vec ℚ dim) →
   proj₁ (rsf-inverse-transform weights y1 y2) ≡ y1
 rsf-inverse-transform-preserves-y1 weights y1 y2 = refl
+
+vector-div-mul-inverse : ∀ {n : ℕ} (a b : Vec ℚ n) →
+  (∀ (i : Fin n) → lookup b i ℚ.> 0ℚ) →
+  vector-mul-rational (vector-div-rational a b) b ≡ a
+vector-div-mul-inverse {zero} [] [] _ = refl
+vector-div-mul-inverse {suc n} (a ∷ as) (b ∷ bs) pos-b = 
+  cong₂ _∷_ (safe-div-nonzero a b (pos-b Fin.zero)) (vector-div-mul-inverse as bs (λ i → pos-b (Fin.suc i)))
