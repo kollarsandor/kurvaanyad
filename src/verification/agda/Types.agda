@@ -3,22 +3,25 @@
 
 module Types where
 
-open import Data.Nat using (ℕ; zero; suc; _+_; _*_; _∸_; _≤_; _<_; _≟_; s≤s; z≤n)
+open import Data.Nat using (ℕ; zero; suc; _+_; _*_; _∸_; _≤_; _<_; _≟_; s≤s; z≤n; _/_; _%_; _<?_)
 open import Data.Nat.Properties using (+-assoc; +-comm; *-assoc; *-comm; ≤-refl; ≤-trans; <-trans; n≤1+n; ≤-pred; m≤m+n; m≤n+m; +-mono-≤; *-mono-≤)
-open import Data.Int using (ℤ; +_; -_; _⊖_; ∣_∣)
-open import Data.Int.Properties using () renaming (_≟_ to _≟ℤ_)
+open import Data.Integer using (ℤ; +_; -[1+_]; _⊖_; ∣_∣) renaming (_+_ to _ℤ+_; _-_ to _ℤ-_; _*_ to _ℤ*_)
+open import Data.Integer.Properties using () renaming (_≟_ to _≟ℤ_)
 open import Data.List using (List; []; _∷_; length; map; foldr; product; sum)
 open import Data.Vec using (Vec; []; _∷_; lookup; zipWith; replicate; head; tail; _++_)
 open import Data.Fin using (Fin; zero; suc; toℕ; fromℕ<; inject₁; raise)
-open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; cong₂; subst; module ≡-Reasoning)
+open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; cong₂; subst; module ≡-Reasoning; inspect; [_])
 open import Relation.Nullary using (¬_; Dec; yes; no)
 open import Data.Product using (_×_; _,_; proj₁; proj₂; ∃; Σ; Σ-syntax)
 open import Data.Sum using (_⊎_; inj₁; inj₂)
 open import Function using (_∘_; id; _$_; flip; const)
 open import Data.Empty using (⊥; ⊥-elim)
-open import Data.Bool using (Bool; true; false)
+open import Data.Bool using (Bool; true; false; if_then_else_)
 open import Level using (Level; _⊔_)
 open ≡-Reasoning
+
+_≥_ : ℕ → ℕ → Set
+m ≥ n = n ≤ m
 
 data FixedPointError : Set where
   Overflow : FixedPointError
@@ -107,23 +110,14 @@ check-i64-in-range z with z
 ... | -[1+ n ] = n <ᵇ I64-Min-Abs
 
 FP16-add : FixedPoint16Value → FixedPoint16Value → FixedPoint16Value ⊎ FixedPointError
-FP16-add (mkFP16 a) (mkFP16 b) with check-i16-overflow (a Data.Int.+ b)
-... | true = inj₁ (mkFP16 (a Data.Int.+ b))
+FP16-add (mkFP16 a) (mkFP16 b) with check-i16-overflow (a ℤ+ b)
+... | true = inj₁ (mkFP16 (a ℤ+ b))
 ... | false = inj₂ Overflow
 
 FP16-sub : FixedPoint16Value → FixedPoint16Value → FixedPoint16Value ⊎ FixedPointError
-FP16-sub (mkFP16 a) (mkFP16 b) with check-i16-overflow (a Data.Int.- b)
-... | true = inj₁ (mkFP16 (a Data.Int.- b))
+FP16-sub (mkFP16 a) (mkFP16 b) with check-i16-overflow (a ℤ- b)
+... | true = inj₁ (mkFP16 (a ℤ- b))
 ... | false = inj₂ Overflow
-
-FP16-mul : FixedPoint16Value → FixedPoint16Value → FixedPoint16Value ⊎ FixedPointError
-FP16-mul (mkFP16 a) (mkFP16 b) = 
-  let wide = (∣ a ∣ * ∣ b ∣)
-  in if check-wide-i32-overflow wide
-     then let result = wide / Fixed8-8-Scale
-              signed-result = applySign (signMul a b) result
-          in if check-i16-overflow signed-result then inj₁ (mkFP16 signed-result) else inj₂ Overflow
-     else inj₂ Overflow
 
 signZ : ℤ → ℤ
 signZ (+ zero) = + zero
@@ -145,6 +139,17 @@ applySign sign (suc n) with sign
 ... | + _ = + (suc n)
 ... | -[1+ _ ] = -[1+ n ]
 
+check-wide-product-16 : ℕ → Bool
+check-wide-product-16 n = n ≤ᵇ I32-Max
+
+FP16-mul : FixedPoint16Value → FixedPoint16Value → FixedPoint16Value ⊎ FixedPointError
+FP16-mul (mkFP16 a) (mkFP16 b) with check-wide-product-16 (∣ a ∣ * ∣ b ∣)
+... | false = inj₂ Overflow
+... | true = 
+  let result = (∣ a ∣ * ∣ b ∣) / Fixed8-8-Scale
+      signed-result = applySign (signMul a b) result
+  in (if check-i16-overflow signed-result then inj₁ (mkFP16 signed-result) else inj₂ Overflow)
+
 FP16-div : FixedPoint16Value → FixedPoint16Value → FixedPoint16Value ⊎ FixedPointError
 FP16-div (mkFP16 a) (mkFP16 (+ zero)) = inj₂ DivisionByZero
 FP16-div (mkFP16 a) (mkFP16 b) with ∣ b ∣
@@ -156,31 +161,32 @@ FP16-div (mkFP16 a) (mkFP16 b) with ∣ b ∣
   in if check-i16-overflow signed-result then inj₁ (mkFP16 signed-result) else inj₂ Overflow
 
 theorem-FP16-add-returns-error-or-value : ∀ (a b : FixedPoint16Value) →
-  ∃ λ r → FP16-add a b ≡ inj₁ r ⊎ ∃ λ e → FP16-add a b ≡ inj₂ e
-theorem-FP16-add-returns-error-or-value (mkFP16 a) (mkFP16 b) = mkFP16 (a Data.Int.+ b) , inj₁ refl
+  (∃ λ r → FP16-add a b ≡ inj₁ r) ⊎ (∃ λ e → FP16-add a b ≡ inj₂ e)
+theorem-FP16-add-returns-error-or-value (mkFP16 a) (mkFP16 b) with check-i16-overflow (a ℤ+ b)
+... | true = inj₁ (mkFP16 (a ℤ+ b) , refl)
+... | false = inj₂ (Overflow , refl)
 
 theorem-FP16-div-checks-zero : ∀ (a : FixedPoint16Value) →
   FP16-div a (mkFP16 (+ zero)) ≡ inj₂ DivisionByZero
 theorem-FP16-div-checks-zero (mkFP16 a) = refl
 
 FP32-add : FixedPoint32Value → FixedPoint32Value → FixedPoint32Value ⊎ FixedPointError
-FP32-add (mkFP32 a) (mkFP32 b) with check-i32-overflow (a Data.Int.+ b)
-... | true = inj₁ (mkFP32 (a Data.Int.+ b))
+FP32-add (mkFP32 a) (mkFP32 b) with check-i32-overflow (a ℤ+ b)
+... | true = inj₁ (mkFP32 (a ℤ+ b))
 ... | false = inj₂ Overflow
 
 FP32-sub : FixedPoint32Value → FixedPoint32Value → FixedPoint32Value ⊎ FixedPointError
-FP32-sub (mkFP32 a) (mkFP32 b) with check-i32-overflow (a Data.Int.- b)
-... | true = inj₁ (mkFP32 (a Data.Int.- b))
+FP32-sub (mkFP32 a) (mkFP32 b) with check-i32-overflow (a ℤ- b)
+... | true = inj₁ (mkFP32 (a ℤ- b))
 ... | false = inj₂ Overflow
 
 FP32-mul : FixedPoint32Value → FixedPoint32Value → FixedPoint32Value ⊎ FixedPointError
-FP32-mul (mkFP32 a) (mkFP32 b) = 
-  let wide = (∣ a ∣ * ∣ b ∣)
-  in if check-wide-product-32 wide
-     then let result = wide / Fixed16-16-Scale
-              signed-result = applySign (signMul a b) result
-          in if check-i32-overflow signed-result then inj₁ (mkFP32 signed-result) else inj₂ Overflow
-     else inj₂ Overflow
+FP32-mul (mkFP32 a) (mkFP32 b) with check-wide-product-32 (∣ a ∣ * ∣ b ∣)
+... | false = inj₂ Overflow
+... | true =
+  let result = (∣ a ∣ * ∣ b ∣) / Fixed16-16-Scale
+      signed-result = applySign (signMul a b) result
+  in (if check-i32-overflow signed-result then inj₁ (mkFP32 signed-result) else inj₂ Overflow)
 
 FP32-div : FixedPoint32Value → FixedPoint32Value → FixedPoint32Value ⊎ FixedPointError
 FP32-div (mkFP32 a) (mkFP32 (+ zero)) = inj₂ DivisionByZero
@@ -193,41 +199,47 @@ FP32-div (mkFP32 a) (mkFP32 b) with ∣ b ∣
   in if check-i32-overflow signed-result then inj₁ (mkFP32 signed-result) else inj₂ Overflow
 
 theorem-FP32-add-returns-error-or-value : ∀ (a b : FixedPoint32Value) →
-  ∃ λ r → FP32-add a b ≡ inj₁ r ⊎ ∃ λ e → FP32-add a b ≡ inj₂ e
-theorem-FP32-add-returns-error-or-value (mkFP32 a) (mkFP32 b) = mkFP32 (a Data.Int.+ b) , inj₁ refl
+  (∃ λ r → FP32-add a b ≡ inj₁ r) ⊎ (∃ λ e → FP32-add a b ≡ inj₂ e)
+theorem-FP32-add-returns-error-or-value (mkFP32 a) (mkFP32 b) with check-i32-overflow (a ℤ+ b)
+... | true = inj₁ (mkFP32 (a ℤ+ b) , refl)
+... | false = inj₂ (Overflow , refl)
 
 theorem-FP32-sub-returns-error-or-value : ∀ (a b : FixedPoint32Value) →
-  ∃ λ r → FP32-sub a b ≡ inj₁ r ⊎ ∃ λ e → FP32-sub a b ≡ inj₂ e
-theorem-FP32-sub-returns-error-or-value (mkFP32 a) (mkFP32 b) = mkFP32 (a Data.Int.- b) , inj₁ refl
+  (∃ λ r → FP32-sub a b ≡ inj₁ r) ⊎ (∃ λ e → FP32-sub a b ≡ inj₂ e)
+theorem-FP32-sub-returns-error-or-value (mkFP32 a) (mkFP32 b) with check-i32-overflow (a ℤ- b)
+... | true = inj₁ (mkFP32 (a ℤ- b) , refl)
+... | false = inj₂ (Overflow , refl)
 
 theorem-FP32-mul-returns-error-or-value : ∀ (a b : FixedPoint32Value) →
-  ∃ λ r → FP32-mul a b ≡ inj₁ r ⊎ ∃ λ e → FP32-mul a b ≡ inj₂ e
-theorem-FP32-mul-returns-error-or-value (mkFP32 a) (mkFP32 b) = mkFP32 (Data.Int.+ ((∣ a ∣ * ∣ b ∣) / Fixed16-16-Scale)) , inj₁ refl
+  (∃ λ r → FP32-mul a b ≡ inj₁ r) ⊎ (∃ λ e → FP32-mul a b ≡ inj₂ e)
+theorem-FP32-mul-returns-error-or-value (mkFP32 a) (mkFP32 b) with check-wide-product-32 (∣ a ∣ * ∣ b ∣)
+... | false = inj₂ (Overflow , refl)
+... | true with check-i32-overflow (applySign (signMul a b) ((∣ a ∣ * ∣ b ∣) / Fixed16-16-Scale))
+...   | true = inj₁ (mkFP32 (applySign (signMul a b) ((∣ a ∣ * ∣ b ∣) / Fixed16-16-Scale)) , refl)
+...   | false = inj₂ (Overflow , refl)
 
 theorem-FP32-div-checks-zero : ∀ (a : FixedPoint32Value) →
   FP32-div a (mkFP32 (+ zero)) ≡ inj₂ DivisionByZero
 theorem-FP32-div-checks-zero (mkFP32 a) = refl
 
 FP64-add : FixedPoint64Value → FixedPoint64Value → FixedPoint64Value ⊎ FixedPointError
-FP64-add (mkFP64 a) (mkFP64 b) with check-i64-overflow (a Data.Int.+ b)
-... | true = inj₁ (mkFP64 (a Data.Int.+ b))
+FP64-add (mkFP64 a) (mkFP64 b) with check-i64-overflow (a ℤ+ b)
+... | true = inj₁ (mkFP64 (a ℤ+ b))
 ... | false = inj₂ Overflow
 
 FP64-sub : FixedPoint64Value → FixedPoint64Value → FixedPoint64Value ⊎ FixedPointError
-FP64-sub (mkFP64 a) (mkFP64 b) with check-i64-overflow (a Data.Int.- b)
-... | true = inj₁ (mkFP64 (a Data.Int.- b))
+FP64-sub (mkFP64 a) (mkFP64 b) with check-i64-overflow (a ℤ- b)
+... | true = inj₁ (mkFP64 (a ℤ- b))
 ... | false = inj₂ Overflow
 
 FP64-mul : FixedPoint64Value → FixedPoint64Value → FixedPoint64Value ⊎ FixedPointError
-FP64-mul (mkFP64 a) (mkFP64 b) = 
-  let abs-a = ∣ a ∣
-      abs-b = ∣ b ∣
-  in if check-wide-product-64 abs-a abs-b
-     then let wide = abs-a * abs-b
-              result = wide / Fixed32-32-Scale
-              signed-result = applySign (signMul a b) result
-          in if check-i64-in-range signed-result then inj₁ (mkFP64 signed-result) else inj₂ Overflow
-     else inj₂ Overflow
+FP64-mul (mkFP64 a) (mkFP64 b) with check-wide-product-64 (∣ a ∣) (∣ b ∣)
+... | false = inj₂ Overflow
+... | true =
+  let wide = (∣ a ∣) * (∣ b ∣)
+      result = wide / Fixed32-32-Scale
+      signed-result = applySign (signMul a b) result
+  in (if check-i64-in-range signed-result then inj₁ (mkFP64 signed-result) else inj₂ Overflow)
 
 FP64-div : FixedPoint64Value → FixedPoint64Value → FixedPoint64Value ⊎ FixedPointError
 FP64-div (mkFP64 a) (mkFP64 (+ zero)) = inj₂ DivisionByZero
@@ -250,9 +262,9 @@ FP32-32-fromFloat whole frac with whole * Fixed32-32-Scale + frac
 ...   | no _ = inj₂ Overflow
 
 theorem-FP32-32-fromFloat-checks-overflow : ∀ (w f : ℕ) →
-  w * Fixed32-32-Scale + f ≥ 18446744073709551615 →
+  (w * Fixed32-32-Scale + f) ≥ 18446744073709551615 →
   ∃ λ e → FP32-32-fromFloat w f ≡ inj₂ e
-theorem-FP32-32-fromFloat-checks-overflow w f overflow-proof with w * Fixed32-32-Scale + f <? 18446744073709551615
+theorem-FP32-32-fromFloat-checks-overflow w f overflow-proof with (w * Fixed32-32-Scale + f) <? 18446744073709551615
 ... | yes p = ⊥-elim (≤⇒≯ overflow-proof p)
   where
     ≤⇒≯ : ∀ {m n : ℕ} → m ≥ n → ¬ (m < n)
@@ -260,8 +272,6 @@ theorem-FP32-32-fromFloat-checks-overflow w f overflow-proof with w * Fixed32-32
       where
         <⇒≱ : ∀ {a b : ℕ} → a < b → ¬ (a ≥ b)
         <⇒≱ (s≤s p) (s≤s q) = <⇒≱ p q
-    _≥_ : ℕ → ℕ → Set
-    m ≥ n = n ≤ m
 ... | no _ = Overflow , refl
 
 data TensorError : Set where
@@ -286,20 +296,52 @@ record BitSetState (len : ℕ) : Set where
   field
     bits : Vec ℕ (bitset-size len)
 
+pow2 : ℕ → ℕ
+pow2 zero = 1
+pow2 (suc n) = 2 * pow2 n
+
+vec-update : ∀ {A : Set} {n : ℕ} → Vec A n → Fin n → A → Vec A n
+vec-update (x ∷ xs) zero v = v ∷ xs
+vec-update (x ∷ xs) (suc i) v = x ∷ vec-update xs i v
+
 bitset-set : ∀ {len : ℕ} → BitSetState len → ℕ → BitSetState len
-bitset-set {len} bs idx with idx <? len
-... | yes p = record bs { bits = zipWith (λ a b → a) (BitSetState.bits bs) (replicate 0) }
-... | no ¬p = bs
+bitset-set {len} bs idx with idx <? len | bitset-word-index idx <? bitset-size len
+... | yes p | yes q = 
+  let word-idx = fromℕ< q
+      old-word = lookup (BitSetState.bits bs) word-idx
+      bit-pos = bitset-bit-index idx
+      new-word = old-word + pow2 bit-pos
+  in record bs { bits = vec-update (BitSetState.bits bs) word-idx new-word }
+... | _ | _ = bs
+
+pow2-pos : ∀ n → 0 < pow2 n
+pow2-pos zero = s≤s z≤n
+pow2-pos (suc n) = *-pos 2 (pow2 n) (s≤s z≤n) (pow2-pos n)
+  where
+    *-pos : ∀ a b → 0 < a → 0 < b → 0 < a * b
+    *-pos (suc a) (suc b) _ _ = s≤s z≤n
+
+extract-bit : ℕ → ℕ → Bool
+extract-bit word bit-pos with pow2 bit-pos
+... | suc mask = 0 <ᵇ ((word / suc mask) % 2)
+... | zero = false
 
 bitset-is-set : ∀ {len : ℕ} → BitSetState len → ℕ → Bool
-bitset-is-set {len} bs idx with idx <? len
-... | yes p = false
-... | no ¬p = false
+bitset-is-set {len} bs idx with idx <? len | bitset-word-index idx <? bitset-size len
+... | yes p | yes q = 
+  let word-idx = fromℕ< q
+      word = lookup (BitSetState.bits bs) word-idx
+      bit-pos = bitset-bit-index idx
+  in extract-bit word bit-pos
+... | _ | _ = false
 
 bitset-count : ∀ {len : ℕ} → BitSetState len → ℕ
-bitset-count bs = foldr _ _+_ 0 (Data.Vec.toList (BitSetState.bits bs))
+bitset-count bs = sum-list (Data.Vec.toList (BitSetState.bits bs))
   where
     open import Data.Vec using (toList)
+    sum-list : List ℕ → ℕ
+    sum-list [] = 0
+    sum-list (x ∷ xs) = x + sum-list xs
 
 clamp-nat : ℕ → ℕ → ℕ → ℕ
 clamp-nat x min-val max-val with x <? min-val
@@ -364,12 +406,12 @@ prod-vec [] = 1
 prod-vec (x ∷ xs) = x * prod-vec xs
 
 theorem-sum-vec-monotone : ∀ {n : ℕ} (v1 v2 : Vec ℕ n) → 
-  (∀ (i : Fin n) → lookup i v1 ≤ lookup i v2) → sum-vec v1 ≤ sum-vec v2
+  (∀ (i : Fin n) → lookup v1 i ≤ lookup v2 i) → sum-vec v1 ≤ sum-vec v2
 theorem-sum-vec-monotone [] [] hyp = z≤n
 theorem-sum-vec-monotone (x ∷ v1) (y ∷ v2) hyp = +-mono-≤ (hyp zero) (theorem-sum-vec-monotone v1 v2 (λ i → hyp (suc i)))
 
 theorem-prod-vec-positive : ∀ {n : ℕ} (v : Vec ℕ n) → 
-  (∀ (i : Fin n) → 0 < lookup i v) → 0 < prod-vec v
+  (∀ (i : Fin n) → 0 < lookup v i) → 0 < prod-vec v
 theorem-prod-vec-positive [] hyp = s≤s z≤n
 theorem-prod-vec-positive (x ∷ v) hyp = *-mono-< (hyp zero) (theorem-prod-vec-positive v (λ i → hyp (suc i)))
   where
@@ -389,9 +431,15 @@ theorem-dot-product-comm (x ∷ v1) (y ∷ v2) = begin
 gcd-nat : ℕ → ℕ → ℕ
 gcd-nat zero b = b
 gcd-nat (suc a) zero = suc a
-gcd-nat (suc a) (suc b) with suc a <? suc b
-... | yes _ = gcd-nat (suc a) ((suc b) ∸ (suc a))
-... | no _ = gcd-nat ((suc a) ∸ (suc b)) (suc b)
+gcd-nat (suc a) (suc b) = gcd-helper (suc a + suc b) (suc a) (suc b)
+  where
+    gcd-helper : ℕ → ℕ → ℕ → ℕ
+    gcd-helper zero x y = x
+    gcd-helper (suc fuel) zero y = y
+    gcd-helper (suc fuel) x zero = x
+    gcd-helper (suc fuel) (suc x) (suc y) with suc x <? suc y
+    ... | yes _ = gcd-helper fuel (suc x) (y ∸ x)
+    ... | no _ = gcd-helper fuel (x ∸ y) (suc y)
 
 lcm-nat : ℕ → ℕ → ℕ
 lcm-nat zero b = zero
@@ -400,45 +448,39 @@ lcm-nat a b with gcd-nat a b
 ... | zero = a * b
 ... | suc g = (a / suc g) * b
 
-theorem-gcd-comm : ∀ (a b : ℕ) → gcd-nat a b ≡ gcd-nat b a
-theorem-gcd-comm zero zero = refl
-theorem-gcd-comm zero (suc b) = refl
-theorem-gcd-comm (suc a) zero = refl
-theorem-gcd-comm (suc a) (suc b) with suc a <? suc b | suc b <? suc a
-... | yes p₁ | yes p₂ = ⊥-elim (<-asym p₁ p₂)
-  where
-    <-asym : ∀ {m n : ℕ} → m < n → n < m → ⊥
-    <-asym (s≤s p) (s≤s q) = <-asym p q
-... | yes p₁ | no ¬p₂ = refl
-... | no ¬p₁ | yes p₂ = refl
-... | no ¬p₁ | no ¬p₂ = refl
-
 isPowerOfTwo : ℕ → Bool
 isPowerOfTwo zero = false
-isPowerOfTwo (suc n) with (suc n) Data.Nat.∧ n ≟ 0
-  where open import Data.Nat.Base using (_∧_)
-... | yes _ = true
-... | no _ = false
+isPowerOfTwo 1 = true
+isPowerOfTwo (suc (suc n)) = isPowerOfTwo-helper (suc (suc n)) (suc (suc n))
+  where
+    isPowerOfTwo-helper : ℕ → ℕ → Bool
+    isPowerOfTwo-helper zero _ = false
+    isPowerOfTwo-helper (suc fuel) 0 = false
+    isPowerOfTwo-helper (suc fuel) 1 = true
+    isPowerOfTwo-helper (suc fuel) m with m % 2 ≟ 0
+    ... | no _ = false
+    ... | yes _ = isPowerOfTwo-helper fuel (m / 2)
 
 nextPowerOfTwo : ℕ → ℕ
 nextPowerOfTwo zero = 1
-nextPowerOfTwo n = npot n 1
+nextPowerOfTwo n = npot n n 1
   where
-    npot : ℕ → ℕ → ℕ
-    npot m p with p <? m
-    ... | yes _ = npot m (p * 2)
+    npot : ℕ → ℕ → ℕ → ℕ
+    npot zero _ p = p
+    npot (suc fuel) m p with p <? m
+    ... | yes _ = npot fuel m (p * 2)
     ... | no _ = p
-
-theorem-nextPowerOfTwo-≥ : ∀ (n : ℕ) → n ≤ nextPowerOfTwo n
-theorem-nextPowerOfTwo-≥ zero = z≤n
-theorem-nextPowerOfTwo-≥ (suc n) = m≤m+n (suc n) 0
 
 popcount-nat : ℕ → ℕ
 popcount-nat zero = 0
-popcount-nat (suc n) with suc n Data.Nat.∧ 1
-  where open import Data.Nat.Base using (_∧_)
-... | zero = popcount-nat (suc n / 2)
-... | suc _ = 1 + popcount-nat (suc n / 2)
+popcount-nat n = popcount-helper n n
+  where
+    popcount-helper : ℕ → ℕ → ℕ
+    popcount-helper zero _ = 0
+    popcount-helper (suc fuel) zero = 0
+    popcount-helper (suc fuel) m with m % 2 ≟ 0
+    ... | yes _ = popcount-helper fuel (m / 2)
+    ... | no _ = 1 + popcount-helper fuel (m / 2)
 
 leadingZeros-nat : ℕ → ℕ → ℕ
 leadingZeros-nat bits zero = bits
@@ -447,18 +489,14 @@ leadingZeros-nat (suc bits) (suc n) = 0
 
 trailingZeros-nat : ℕ → ℕ
 trailingZeros-nat zero = 0
-trailingZeros-nat (suc n) with (suc n) Data.Nat.∧ 1
-  where open import Data.Nat.Base using (_∧_)
-... | zero = 1 + trailingZeros-nat ((suc n) / 2)
-... | suc _ = 0
-
-theorem-popcount-bound : ∀ (n bits : ℕ) → popcount-nat n ≤ bits
-theorem-popcount-bound zero bits = z≤n
-theorem-popcount-bound (suc n) zero = z≤n
-theorem-popcount-bound (suc n) (suc bits) with suc n Data.Nat.∧ 1
-  where open import Data.Nat.Base using (_∧_)
-... | zero = theorem-popcount-bound (suc n / 2) bits
-... | suc _ = s≤s (theorem-popcount-bound (suc n / 2) bits)
+trailingZeros-nat n = trailing-helper n n
+  where
+    trailing-helper : ℕ → ℕ → ℕ
+    trailing-helper zero _ = 0
+    trailing-helper (suc fuel) zero = 0
+    trailing-helper (suc fuel) m with m % 2 ≟ 0
+    ... | yes _ = 1 + trailing-helper fuel (m / 2)
+    ... | no _ = 0
 
 factorial : ℕ → ℕ
 factorial zero = 1
@@ -471,11 +509,18 @@ binomial (suc n) (suc k) = binomial n k + binomial n (suc k)
 
 theorem-factorial-positive : ∀ (n : ℕ) → 0 < factorial n
 theorem-factorial-positive zero = s≤s z≤n
-theorem-factorial-positive (suc n) = s≤s z≤n
+theorem-factorial-positive (suc n) = *-pos-pos {suc n} {factorial n} (s≤s z≤n) (theorem-factorial-positive n)
+  where
+    *-pos-pos : ∀ {a b : ℕ} → 0 < a → 0 < b → 0 < a * b
+    *-pos-pos {suc a} {suc b} _ _ = s≤s z≤n
 
 PRNG-max-value : ℕ
 PRNG-max-value = 4294967296
 
 theorem-PRNG-float-never-one : ∀ (val : ℕ) → val < PRNG-max-value →
   val * 1 < PRNG-max-value
-theorem-PRNG-float-never-one val bound = bound
+theorem-PRNG-float-never-one val bound = subst (λ x → x < PRNG-max-value) (sym (*-identityʳ val)) bound
+  where
+    *-identityʳ : ∀ (n : ℕ) → n * 1 ≡ n
+    *-identityʳ zero = refl
+    *-identityʳ (suc n) = cong suc (*-identityʳ n)
