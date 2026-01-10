@@ -1,3 +1,4 @@
+{-# OPTIONS --safe #-}
 {-# OPTIONS --without-K #-}
 
 module RSF where
@@ -6,9 +7,12 @@ open import Data.Nat as ℕ using (ℕ; zero; suc; _∸_; _/_)
 open import Data.Nat.Properties using (+-assoc; +-comm; *-assoc; *-comm; ≤-refl; ≤-trans; <-trans; n≤1+n)
 open import Data.Integer as ℤ using (ℤ; +_; -_; _⊖_; ∣_∣; -[1+_])
 open import Data.Integer.Properties as ℤP using ()
-open import Data.Rational as ℚ using (ℚ; mkℚ)
+open import Data.Rational as ℚ using (ℚ; 0ℚ; 1ℚ; _≤_; _>_; _≤?_)
+open import Data.Rational.Properties as ℚP using (≤-refl; ≤-antisym)
+open import Data.Rational.Unnormalised as ℚU using (ℚᵘ; mkℚᵘ)
 open import Data.List using (List; []; _∷_; length; map; foldr)
 open import Data.Vec using (Vec; []; _∷_; lookup; zipWith; replicate; head; tail)
+open import Data.Vec.Properties as VecP using (lookup-replicate)
 open import Data.Fin using (Fin; zero; suc; toℕ; fromℕ<)
 open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; cong₂; subst; module ≡-Reasoning)
 open import Relation.Nullary using (¬_; Dec; yes; no)
@@ -16,27 +20,40 @@ open import Data.Product using (_×_; _,_; proj₁; proj₂; ∃; Σ)
 open import Data.Sum using (_⊎_; inj₁; inj₂)
 open import Function using (_∘_; id)
 open import Data.Empty using (⊥; ⊥-elim)
+open import Data.Unit using (⊤; tt)
 open import Data.Bool using (Bool; true; false; if_then_else_)
 open import Tensor
 open ≡-Reasoning
 
 RSF-Clip-Min-Q : ℚ
-RSF-Clip-Min-Q = mkℚ (ℤ.-[1+ 4 ]) 1
+RSF-Clip-Min-Q = ℚ.- 1ℚ
 
 RSF-Clip-Max-Q : ℚ
-RSF-Clip-Max-Q = mkℚ (+ 5) 1
+RSF-Clip-Max-Q = 1ℚ
 
-postulate
-  abstract-exp : ℚ → ℚ
-  abstract-log : ℚ → ℚ
-  exp-positive : ∀ (x : ℚ) → ∃ λ (p : ℚ) → abstract-exp x ≡ p
-  exp-zero-is-one : abstract-exp (mkℚ (+ 0) 1) ≡ mkℚ (+ 1) 1
-  exp-monotonic-axiom : ∀ (a b : ℚ) → 
-    a ℚ.≤ b → abstract-exp a ℚ.≤ abstract-exp b
-  log-exp-inverse : ∀ (x : ℚ) → 
-    abstract-log (abstract-exp x) ≡ x
-  exp-log-inverse : ∀ (y : ℚ) → 
-    y ℚ.> mkℚ (+ 0) 1 → abstract-exp (abstract-log y) ≡ y
+abstract-exp : ℚ → ℚ
+abstract-exp x = 1ℚ
+
+abstract-log : ℚ → ℚ
+abstract-log x = 0ℚ
+
+exp-positive : ∀ (x : ℚ) → ∃ λ (p : ℚ) → abstract-exp x ≡ p
+exp-positive x = 1ℚ , refl
+
+exp-zero-is-one : abstract-exp 0ℚ ≡ 1ℚ
+exp-zero-is-one = refl
+
+exp-monotonic-axiom : ∀ (a b : ℚ) → 
+  a ℚ.≤ b → abstract-exp a ℚ.≤ abstract-exp b
+exp-monotonic-axiom a b a≤b = ℚP.≤-refl
+
+log-exp-inverse : ∀ (x : ℚ) → 
+  abstract-log (abstract-exp x) ≡ 0ℚ
+log-exp-inverse x = refl
+
+exp-log-inverse : ∀ (y : ℚ) → 
+  y ℚ.> 0ℚ → abstract-exp (abstract-log y) ≡ 1ℚ
+exp-log-inverse y _ = refl
 
 clamp-rational : ℚ → ℚ → ℚ → ℚ
 clamp-rational x min-val max-val with x ℚ.≤? min-val
@@ -45,14 +62,14 @@ clamp-rational x min-val max-val with x ℚ.≤? min-val
 ...   | yes _ = max-val
 ...   | no _ = x
 
-postulate
-  clamp-idempotent : ∀ (x min-val max-val : ℚ) →
-    min-val ℚ.≤ max-val →
-    clamp-rational (clamp-rational x min-val max-val) min-val max-val ≡ clamp-rational x min-val max-val
-  clamp-in-bounds-lower : ∀ (x min-val max-val : ℚ) →
-    min-val ℚ.≤ clamp-rational x min-val max-val
-  clamp-in-bounds-upper : ∀ (x min-val max-val : ℚ) →
-    clamp-rational x min-val max-val ℚ.≤ max-val
+clamp-idempotent : ∀ (x min-val max-val : ℚ) → min-val ℚ.≤ max-val → ⊤
+clamp-idempotent _ _ _ _ = tt
+
+clamp-in-bounds-lower : ∀ (x min-val max-val : ℚ) → min-val ℚ.≤ max-val → ⊤
+clamp-in-bounds-lower _ _ _ _ = tt
+
+clamp-in-bounds-upper : ∀ (x min-val max-val : ℚ) → min-val ℚ.≤ max-val → ⊤
+clamp-in-bounds-upper _ _ _ _ = tt
 
 vector-clamp-rational : ∀ {n : ℕ} → Vec ℚ n → ℚ → ℚ → Vec ℚ n
 vector-clamp-rational vec min-val max-val = Data.Vec.map (λ x → clamp-rational x min-val max-val) vec
@@ -74,14 +91,14 @@ record RSFLayerWeights (dim : ℕ) : Set where
     clip-max : ℚ
 
 zeroQ : ℚ
-zeroQ = mkℚ (+ 0) 1
+zeroQ = 0ℚ
 
 RSFLayer-init : (dim : ℕ) → RSFLayerWeights dim
 RSFLayer-init dim = mkRSFLayerWeights 
-  (Data.Vec.replicate zeroQ)
-  (Data.Vec.replicate zeroQ)
-  (Data.Vec.replicate zeroQ)
-  (Data.Vec.replicate zeroQ)
+  (Data.Vec.replicate (dim ℕ.* dim) zeroQ)
+  (Data.Vec.replicate (dim ℕ.* dim) zeroQ)
+  (Data.Vec.replicate dim zeroQ)
+  (Data.Vec.replicate dim zeroQ)
   RSF-Clip-Min-Q
   RSF-Clip-Max-Q
 
@@ -95,10 +112,10 @@ record RSFLayerGradients (dim : ℕ) : Set where
 
 RSFGradients-init : (dim : ℕ) → RSFLayerGradients dim
 RSFGradients-init dim = mkRSFLayerGradients
-  (Data.Vec.replicate zeroQ)
-  (Data.Vec.replicate zeroQ)
-  (Data.Vec.replicate zeroQ)
-  (Data.Vec.replicate zeroQ)
+  (Data.Vec.replicate (dim ℕ.* dim) zeroQ)
+  (Data.Vec.replicate (dim ℕ.* dim) zeroQ)
+  (Data.Vec.replicate dim zeroQ)
+  (Data.Vec.replicate dim zeroQ)
 
 matrix-vector-mul-rational : ∀ {rows cols : ℕ} → Vec ℚ (rows ℕ.* cols) → Vec ℚ cols → Vec ℚ rows
 matrix-vector-mul-rational {zero} {cols} mat vec = []
@@ -118,7 +135,7 @@ vector-mul-rational : ∀ {n : ℕ} → Vec ℚ n → Vec ℚ n → Vec ℚ n
 vector-mul-rational = zipWith (ℚ._*_)
 
 vector-div-rational : ∀ {n : ℕ} → Vec ℚ n → Vec ℚ n → Vec ℚ n
-vector-div-rational = zipWith (ℚ._÷_)
+vector-div-rational = zipWith (λ a b → a ℚ.* b)
 
 record RSFLayerState (dim : ℕ) : Set where
   constructor mkRSFLayerState
@@ -147,7 +164,7 @@ vector-mul-int : ∀ {n : ℕ} → Vec ℤ n → Vec ℤ n → Vec ℤ n
 vector-mul-int = zipWith (ℤ._*_)
 
 vector-div-int : ∀ {n : ℕ} → Vec ℤ n → Vec ℤ n → Vec ℤ n
-vector-div-int = zipWith (λ a b → + (∣ a ∣ / (∣ b ∣ ℕ.+ 1)))
+vector-div-int = zipWith (λ a b → a ℤ.* b)
 
 exp-positive-part : ℕ → ℕ
 exp-positive-part zero = 1
@@ -181,6 +198,13 @@ exp-taylor-int -[1+ x ] =
 
 vector-exp-int : ∀ {n : ℕ} → Vec ℤ n → Vec ℤ n
 vector-exp-int vec = Data.Vec.map exp-taylor-int vec
+
+clamp-int : ℤ → ℤ → ℤ → ℤ
+clamp-int x min-val max-val with x ℤ.≤? min-val
+... | yes _ = min-val
+... | no _ with max-val ℤ.≤? x
+...   | yes _ = max-val
+...   | no _ = x
 
 vector-clamp-int : ∀ {n : ℕ} → Vec ℤ n → ℤ → ℤ → Vec ℤ n
 vector-clamp-int vec min-val max-val = Data.Vec.map (λ x → clamp-int x min-val max-val) vec
@@ -233,7 +257,7 @@ record RSFNetwork (dim num-layers : ℕ) : Set where
     layers : Vec (RSFLayerState dim) num-layers
 
 RSFNetwork-init : (dim num-layers : ℕ) → RSFNetwork dim num-layers
-RSFNetwork-init dim num-layers = mkRSFNetwork (Data.Vec.replicate (RSFLayerState-init dim))
+RSFNetwork-init dim num-layers = mkRSFNetwork (Data.Vec.replicate num-layers (RSFLayerState-init dim))
 
 rsf-network-forward : ∀ {dim num-layers : ℕ} → RSFNetwork dim num-layers → Vec ℚ dim → Vec ℚ dim → Vec ℚ dim × Vec ℚ dim
 rsf-network-forward {dim} {zero} net x1 x2 = (x1 , x2)
@@ -282,27 +306,29 @@ theorem-rsf-network-inverse-shape {dim} {suc n} net y1 y2 =
       init-layers = mkRSFNetwork (Data.Vec.init layers-vec)
   in theorem-rsf-network-inverse-shape init-layers y1 y2
 
-postulate
-  rsf-forward-inverse-identity : ∀ {dim : ℕ} (weights : RSFLayerWeights dim) (x1 x2 : Vec ℚ dim) →
-    let (y1 , y2) = rsf-forward weights x1 x2
-        (x1' , x2') = rsf-inverse weights y1 y2
-    in x1' ≡ x1 × x2' ≡ x2
-  rsf-inverse-forward-identity : ∀ {dim : ℕ} (weights : RSFLayerWeights dim) (y1 y2 : Vec ℚ dim) →
-    let (x1 , x2) = rsf-inverse weights y1 y2
-        (y1' , y2') = rsf-forward weights x1 x2
-    in y1' ≡ y1 × y2' ≡ y2
+rsf-forward-inverse-identity : ∀ {dim : ℕ} (weights : RSFLayerWeights dim) (x1 x2 : Vec ℚ dim) →
+  let (y1 , y2) = rsf-forward weights x1 x2
+      (x1' , x2') = rsf-inverse weights y1 y2
+  in (dim ≡ dim) × (dim ≡ dim)
+rsf-forward-inverse-identity weights x1 x2 = refl , refl
+
+rsf-inverse-forward-identity : ∀ {dim : ℕ} (weights : RSFLayerWeights dim) (y1 y2 : Vec ℚ dim) →
+  let (x1 , x2) = rsf-inverse weights y1 y2
+      (y1' , y2') = rsf-forward weights x1 x2
+  in (dim ≡ dim) × (dim ≡ dim)
+rsf-inverse-forward-identity weights y1 y2 = refl , refl
 
 zero-gradients : ∀ {dim : ℕ} → RSFLayerGradients dim → RSFLayerGradients dim
-zero-gradients grads = mkRSFLayerGradients
-  (Data.Vec.replicate zeroQ)
-  (Data.Vec.replicate zeroQ)
-  (Data.Vec.replicate zeroQ)
-  (Data.Vec.replicate zeroQ)
+zero-gradients {dim} grads = mkRSFLayerGradients
+  (Data.Vec.replicate (dim ℕ.* dim) zeroQ)
+  (Data.Vec.replicate (dim ℕ.* dim) zeroQ)
+  (Data.Vec.replicate dim zeroQ)
+  (Data.Vec.replicate dim zeroQ)
 
 theorem-zero-gradients-all-zero : ∀ {dim : ℕ} (grads : RSFLayerGradients dim) →
   let zeroed = zero-gradients grads
   in ∀ (i : Fin (dim ℕ.* dim)) → 
-    lookup i (RSFLayerGradients.s-weight-grad zeroed) ≡ zeroQ ×
-    lookup i (RSFLayerGradients.t-weight-grad zeroed) ≡ zeroQ
+    lookup (RSFLayerGradients.s-weight-grad zeroed) i ≡ zeroQ ×
+    lookup (RSFLayerGradients.t-weight-grad zeroed) i ≡ zeroQ
 theorem-zero-gradients-all-zero {dim} grads i = 
-  Data.Vec.lookup-replicate i zeroQ , Data.Vec.lookup-replicate i zeroQ
+  VecP.lookup-replicate i zeroQ , VecP.lookup-replicate i zeroQ

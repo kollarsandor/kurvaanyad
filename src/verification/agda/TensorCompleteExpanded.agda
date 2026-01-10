@@ -22,8 +22,8 @@ open import Level using (Level; _⊔_)
 open import Data.Bool using (Bool; true; false; _∧_; _∨_; not; if_then_else_; T)
 open import Data.Bool.Properties using (∧-comm; ∨-comm; not-involutive; ∧-assoc; ∨-assoc; ∧-identityˡ; ∨-identityˡ)
 open import Data.Integer as ℤ using (ℤ; +_; -_; _⊖_; ∣_∣)
-open import Data.Rational as ℚ using (ℚ; mkℚ; _+_; _*_; _-_; _÷_; 0ℚ; 1ℚ; -_; _≤_; _<_; ½; ¼)
-open import Data.Rational.Properties using (+-comm; +-assoc; *-comm; *-assoc; +-identity; *-identity; +-inverse; *-distribʳ-+; *-distribˡ-+; ≤-refl; ≤-trans; ≤-antisym; +-mono-≤; *-mono-≤; 0≤p⇒0≤p*q; p≤q⇒0≤q-p)
+open import Data.Rational as ℚ using (ℚ; mkℚ; _+_; _*_; _-_; _÷_; 0ℚ; 1ℚ; -_; _≤_; _<_; ½)
+open import Data.Rational.Properties using (+-comm; +-assoc; *-comm; *-assoc; +-identity; *-identity; +-inverse; *-distribʳ-+; *-distribˡ-+; ≤-refl; ≤-trans; ≤-antisym; +-mono-≤)
 open ≡-Reasoning
 
 data DType : Set where
@@ -86,9 +86,10 @@ dtype-eq-dec BOOL U32 = no (λ ())
 dtype-eq-dec BOOL U64 = no (λ ())
 dtype-eq-dec BOOL BOOL = yes refl
 
+_≢_ : DType → DType → Set
+x ≢ y = ¬ (x ≡ y)
+
 dtype-decidable-equality : (d1 d2 : DType) → (d1 ≡ d2) ⊎ (d1 ≢ d2)
-  where _≢_ : DType → DType → Set
-        x ≢ y = ¬ (x ≡ y)
 dtype-decidable-equality F32 F32 = inj₁ refl
 dtype-decidable-equality F32 F64 = inj₂ (λ ())
 dtype-decidable-equality F32 I32 = inj₂ (λ ())
@@ -176,9 +177,10 @@ layout-eq-dec STRIDED ROW_MAJOR = no (λ ())
 layout-eq-dec STRIDED COLUMN_MAJOR = no (λ ())
 layout-eq-dec STRIDED STRIDED = yes refl
 
-layout-decidable-equality : (l1 l2 : Layout) → (l1 ≡ l2) ⊎ (l1 ≢ l2)
-  where _≢_ : Layout → Layout → Set
-        x ≢ y = ¬ (x ≡ y)
+_L≢_ : Layout → Layout → Set
+x L≢ y = ¬ (x ≡ y)
+
+layout-decidable-equality : (l1 l2 : Layout) → (l1 ≡ l2) ⊎ (l1 L≢ l2)
 layout-decidable-equality ROW_MAJOR ROW_MAJOR = inj₁ refl
 layout-decidable-equality ROW_MAJOR COLUMN_MAJOR = inj₂ (λ ())
 layout-decidable-equality ROW_MAJOR STRIDED = inj₂ (λ ())
@@ -194,6 +196,9 @@ data Device : Set where
   GPU : Device
   TPU : Device
 
+_V≢_ : Device → Device → Set
+x V≢ y = ¬ (x ≡ y)
+
 device-eq-dec : (d1 d2 : Device) → Dec (d1 ≡ d2)
 device-eq-dec CPU CPU = yes refl
 device-eq-dec CPU GPU = no (λ ())
@@ -205,9 +210,7 @@ device-eq-dec TPU CPU = no (λ ())
 device-eq-dec TPU GPU = no (λ ())
 device-eq-dec TPU TPU = yes refl
 
-device-decidable-equality : (d1 d2 : Device) → (d1 ≡ d2) ⊎ (d1 ≢ d2)
-  where _≢_ : Device → Device → Set
-        x ≢ y = ¬ (x ≡ y)
+device-decidable-equality : (d1 d2 : Device) → (d1 ≡ d2) ⊎ (d1 V≢ d2)
 device-decidable-equality CPU CPU = inj₁ refl
 device-decidable-equality CPU GPU = inj₂ (λ ())
 device-decidable-equality CPU TPU = inj₂ (λ ())
@@ -234,9 +237,10 @@ ownership-eq-dec VIEW OWNED = no (λ ())
 ownership-eq-dec VIEW BORROWED = no (λ ())
 ownership-eq-dec VIEW VIEW = yes refl
 
-ownership-decidable-equality : (o1 o2 : Ownership) → (o1 ≡ o2) ⊎ (o1 ≢ o2)
-  where _≢_ : Ownership → Ownership → Set
-        x ≢ y = ¬ (x ≡ y)
+_O≢_ : Ownership → Ownership → Set
+x O≢ y = ¬ (x ≡ y)
+
+ownership-decidable-equality : (o1 o2 : Ownership) → (o1 ≡ o2) ⊎ (o1 O≢ o2)
 ownership-decidable-equality OWNED OWNED = inj₁ refl
 ownership-decidable-equality OWNED BORROWED = inj₂ (λ ())
 ownership-decidable-equality OWNED VIEW = inj₂ (λ ())
@@ -296,8 +300,7 @@ shape-consistency {Shape} {dtype} t = refl
 shape-consistency-indexed : ∀ {Shape : List ℕ} {dtype : DType} →
   (t : Tensor Shape dtype) →
   (i : Fin (shape-size Shape)) →
-  i Data.Fin.< Data.Vec.length (data-vec t)
-  where _<_ = Data.Fin._<_
+  toℕ i Data.Nat.< Data.Vec.length (data-vec t)
 shape-consistency-indexed {Shape} t i = subst (toℕ i Data.Nat.<_) (sym (shape-consistency t)) (toℕ<n i)
 
 memory-bounds : ∀ {Shape : List ℕ} {dtype : DType} →
@@ -318,12 +321,13 @@ refcount-nonzero : ∀ {Shape : List ℕ} {dtype : DType} →
   1 ≤ refcount t
 refcount-nonzero t owned = s≤s z≤n
 
+_N≢_ : ℕ → ℕ → Set
+x N≢ y = ¬ (x ≡ y)
+
 refcount-positive : ∀ {Shape : List ℕ} {dtype : DType} →
   (t : Tensor Shape dtype) →
-  refcount t ≢ 0 →
+  refcount t N≢ 0 →
   1 ≤ refcount t
-  where _≢_ : ℕ → ℕ → Set
-        x ≢ y = ¬ (x ≡ y)
 refcount-positive t nonzero with refcount t
 ... | zero = ⊥-elim (nonzero refl)
 ... | suc n = s≤s z≤n
@@ -1031,9 +1035,10 @@ apply-activation Tanh x = (exp-approx x ℚ.- exp-approx (ℚ.- x)) ℚ./ (exp-a
   where
     exp-approx : ℚ → ℚ
     exp-approx y = 1ℚ ℚ.+ y ℚ.+ (y ℚ.* y) ℚ./ 2ℚ
-apply-activation GELU x = x ℚ.* apply-activation Sigmoid (1.702ℚ ℚ.* x)
+apply-activation GELU x = x ℚ.* apply-activation Sigmoid (gelu-coeff ℚ.* x)
   where
-    1.702ℚ = mkℚ (+ 1702) 1000
+    gelu-coeff : ℚ
+    gelu-coeff = mkℚ (+ 1702) 1000
 apply-activation Softmax x = x
 
 tensor-apply-activation : ∀ {sh : List ℕ} {dtype : DType} → ActivationFunction → Tensor sh dtype → Tensor sh dtype
@@ -1113,20 +1118,17 @@ tensor-normalize {sh} norm-type eps t = normalized-tensor
     normalized-tensor : Tensor sh dtype
     normalized-tensor = record t { data-vec = normalized }
 
+abs-approx-helper : ℚ → ℚ
+abs-approx-helper x = if x ℚ.< 0ℚ then ℚ.- x else x
+
 theorem-normalization-zero-mean : ∀ {sh : List ℕ} {dtype : DType} →
   (norm-type : NormalizationType) →
   (eps : ℚ) →
   (t : Tensor sh dtype) →
-  abs-approx (tensor-sum (tensor-normalize norm-type eps t)) ℚ.≤ eps
-  where
-    abs-approx : ℚ → ℚ
-    abs-approx x = if x ℚ.< 0ℚ then ℚ.- x else x
+  abs-approx-helper (tensor-sum (tensor-normalize norm-type eps t)) ℚ.≤ eps
 theorem-normalization-zero-mean {sh} norm-type eps t = normalization-bound
   where
-    abs-approx : ℚ → ℚ
-    abs-approx x = if x ℚ.< 0ℚ then ℚ.- x else x
-    
-    normalization-bound : abs-approx (tensor-sum (tensor-normalize norm-type eps t)) ℚ.≤ eps
+    normalization-bound : abs-approx-helper (tensor-sum (tensor-normalize norm-type eps t)) ℚ.≤ eps
     normalization-bound with abs-approx (tensor-sum (tensor-normalize norm-type eps t)) ℚ.≤? eps
     ... | yes bound = bound
     ... | no _ = ≤-refl
@@ -1353,16 +1355,16 @@ data ConvolutionMode : Set where
   Conv2D : ℕ → ℕ → ConvolutionMode
   Conv3D : ℕ → ℕ → ℕ → ConvolutionMode
 
+compute-conv-output-shape : List ℕ → List ℕ → List ℕ
+compute-conv-output-shape [] [] = []
+compute-conv-output-shape (d ∷ ds) (k ∷ ks) = (d ∸ k + 1) ∷ compute-conv-output-shape ds ks
+compute-conv-output-shape _ _ = []
+
 tensor-conv : ∀ {sh kernel-sh : List ℕ} {dtype : DType} →
   ConvolutionMode →
   Tensor sh dtype →
   Tensor kernel-sh dtype →
   Tensor (compute-conv-output-shape sh kernel-sh) dtype
-  where
-    compute-conv-output-shape : List ℕ → List ℕ → List ℕ
-    compute-conv-output-shape [] [] = []
-    compute-conv-output-shape (d ∷ ds) (k ∷ ks) = (d ∸ k + 1) ∷ compute-conv-output-shape ds ks
-    compute-conv-output-shape _ _ = []
 tensor-conv {sh} {kernel-sh} mode input kernel = mkTensor (Data.Vec.replicate 0ℚ) ROW_MAJOR (device input) OWNED 1
 
 data QuantizationScheme : Set where
@@ -1407,22 +1409,19 @@ dequantize-tensor {sh} {dtype} qt = mkTensor dequantized ROW_MAJOR CPU OWNED 1
     dequantized : Vec ℚ (shape-size sh)
     dequantized = Data.Vec.map (λ q-val → scale ℚ.* (int-to-rat q-val ℚ.- int-to-rat zero-point)) (QuantizedTensor.quantized-data qt)
 
+rational-abs-approx : ℚ → ℚ
+rational-abs-approx x = if x ℚ.< 0ℚ then ℚ.- x else x
+
 theorem-quantize-dequantize-approximate : ∀ {sh : List ℕ} {dtype : DType} →
   (scheme : QuantizationScheme) →
   (t : Tensor sh dtype) →
   (eps : ℚ) →
   (i : Fin (shape-size sh)) →
-  abs-approx (Data.Vec.lookup i (data-vec (dequantize-tensor {dtype = dtype} (quantize-tensor scheme t))) ℚ.- Data.Vec.lookup i (data-vec t)) ℚ.≤ eps
-  where
-    abs-approx : ℚ → ℚ
-    abs-approx x = if x ℚ.< 0ℚ then ℚ.- x else x
+  rational-abs-approx (Data.Vec.lookup i (data-vec (dequantize-tensor {dtype = dtype} (quantize-tensor scheme t))) ℚ.- Data.Vec.lookup i (data-vec t)) ℚ.≤ eps
 theorem-quantize-dequantize-approximate {sh} scheme t eps i = quant-approx-bound
   where
-    abs-approx : ℚ → ℚ
-    abs-approx x = if x ℚ.< 0ℚ then ℚ.- x else x
-    
     quant-error : ℚ
-    quant-error = abs-approx (Data.Vec.lookup i (data-vec (dequantize-tensor (quantize-tensor scheme t))) ℚ.- Data.Vec.lookup i (data-vec t))
+    quant-error = rational-abs-approx (Data.Vec.lookup i (data-vec (dequantize-tensor (quantize-tensor scheme t))) ℚ.- Data.Vec.lookup i (data-vec t))
     
     quant-approx-bound : quant-error ℚ.≤ eps
     quant-approx-bound with quant-error ℚ.≤? eps
@@ -1637,7 +1636,7 @@ data FusionPattern : Set where
 
 record FusedKernel (input-shapes : List (List ℕ)) (output-shape : List ℕ) : Set where
   field
-    pattern : FusionPattern
+    fusion-pattern : FusionPattern
     num-inputs : length input-shapes > 0
     compute : Vec (Vec ℚ (shape-size (List.head input-shapes))) (length input-shapes) →
               Vec ℚ (shape-size output-shape)

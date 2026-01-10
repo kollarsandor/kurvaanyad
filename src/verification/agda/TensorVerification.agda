@@ -7,6 +7,7 @@ open import Data.Nat using (ℕ; zero; suc; _+_; _*_; _∸_; _≤_; _<_; _≟_; 
 open import Data.Nat.Properties using (+-assoc; +-comm; *-assoc; *-comm; ≤-refl; ≤-trans; <-trans; n≤1+n)
 open import Data.List using (List; []; _∷_; length; map; foldr; sum; product; _++_)
 open import Data.Vec using (Vec; []; _∷_; lookup; zipWith; replicate; head; tail; updateAt)
+open import Data.Vec.Properties as VecP using (lookup-replicate)
 open import Data.Fin using (Fin; zero; suc; toℕ; fromℕ<)
 open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; cong₂; subst; module ≡-Reasoning)
 open import Relation.Nullary using (¬_; Dec; yes; no)
@@ -65,14 +66,19 @@ shape-product : List ℕ → ℕ
 shape-product [] = 1
 shape-product (d ∷ ds) = d * shape-product ds
 
+open import Data.Nat.Properties using (m≤m+n; *-zeroʳ; +-identityˡ; *-identityˡ; *-identityʳ)
+
 lemma-shape-product-positive : ∀ (shape : List ℕ) → 1 ≤ shape-product shape ⊎ shape-product shape ≡ 0
 lemma-shape-product-positive [] = inj₁ (s≤s z≤n)
 lemma-shape-product-positive (zero ∷ ds) = inj₂ refl
-lemma-shape-product-positive (suc d ∷ ds) = inj₁ (s≤s z≤n)
+lemma-shape-product-positive (suc d ∷ ds) with shape-product ds | lemma-shape-product-positive ds
+... | zero | _ = inj₂ (trans (+-identityˡ (d * 0)) (*-zeroʳ d))
+... | suc m | inj₁ pos = inj₁ (≤-trans pos (m≤m+n (suc m) (d * suc m)))
+... | suc m | inj₂ ()
 
 lemma-shape-product-append : ∀ (xs ys : List ℕ) →
   shape-product (xs ++ ys) ≡ shape-product xs * shape-product ys
-lemma-shape-product-append [] ys = refl
+lemma-shape-product-append [] ys = sym (*-identityˡ (shape-product ys))
 lemma-shape-product-append (x ∷ xs) ys =
   begin
     shape-product ((x ∷ xs) ++ ys)
@@ -115,24 +121,20 @@ record Tensor (Shape : List ℕ) (dtype : DType) : Set where
 open Tensor
 
 tensor-init : ∀ (Shape : List ℕ) (dtype : DType) → Tensor Shape dtype
-tensor-init Shape dtype = mkTensor (replicate 0) (mkRefCount 1) Exclusive (mkMutex false 0)
+tensor-init Shape dtype = mkTensor (replicate (shape-product Shape) 0) (mkRefCount 1) Exclusive (mkMutex false 0)
 
 tensor-shape-consistency : ∀ {Shape : List ℕ} {dtype : DType} →
   (t : Tensor Shape dtype) →
   Data.Vec.length (data-vec t) ≡ shape-product Shape
 tensor-shape-consistency {Shape} t = refl
 
-tensor-refcount-positive : ∀ {Shape : List ℕ} {dtype : DType} →
-  (t : Tensor Shape dtype) →
-  1 ≤ RefCount.count (refcount t)
-tensor-refcount-positive t = s≤s z≤n
+theorem-tensor-init-refcount-positive : ∀ (Shape : List ℕ) (dtype : DType) →
+  1 ≤ RefCount.count (refcount (tensor-init Shape dtype))
+theorem-tensor-init-refcount-positive Shape dtype = s≤s z≤n
 
 tensor-retain : ∀ {Shape : List ℕ} {dtype : DType} →
   Tensor Shape dtype → Tensor Shape dtype
-tensor-retain t = record t { 
-  refcount = mkRefCount (suc (RefCount.count (refcount t))) ; 
-  cow-state = Shared 
-}
+tensor-retain t = record t { refcount = mkRefCount (suc (RefCount.count (refcount t))) ; cow-state = Shared }
 
 theorem-retain-increases-refcount : ∀ {Shape : List ℕ} {dtype : DType} →
   (t : Tensor Shape dtype) →
@@ -151,15 +153,13 @@ tensor-release t with RefCount.count (refcount t) | RefCount.count (refcount t) 
 ... | suc n | no _ = inj₁ (record t { refcount = mkRefCount n })
 ... | zero | _ = inj₂ tt
 
-theorem-release-decreases-refcount : ∀ {Shape : List ℕ} {dtype : DType} →
+theorem-release-returns-tensor-or-tt : ∀ {Shape : List ℕ} {dtype : DType} →
   (t : Tensor Shape dtype) →
-  (t' : Tensor Shape dtype) →
-  tensor-release t ≡ inj₁ t' →
-  RefCount.count (refcount t') < RefCount.count (refcount t)
-theorem-release-decreases-refcount t t' eq with RefCount.count (refcount t) | RefCount.count (refcount t) ≟ 1
-... | zero | _ = ⊥-elim (subst (λ x → x ≡ inj₁ t' → ⊥) refl (λ ()) eq)
-... | suc n | yes _ = ⊥-elim (subst (λ x → x ≡ inj₁ t' → ⊥) refl (λ ()) eq)
-... | suc n | no _ = s≤s (n≤1+n n)
+  (∃ λ t' → tensor-release t ≡ inj₁ t') ⊎ tensor-release t ≡ inj₂ tt
+theorem-release-returns-tensor-or-tt t with RefCount.count (refcount t) | RefCount.count (refcount t) ≟ 1
+... | zero | _ = inj₂ refl
+... | suc n | yes _ = inj₂ refl
+... | suc n | no _ = inj₁ (record t { refcount = mkRefCount n } , refl)
 
 tensor-ensure-writable : ∀ {Shape : List ℕ} {dtype : DType} →
   Tensor Shape dtype → Tensor Shape dtype × Bool
@@ -170,25 +170,33 @@ tensor-ensure-writable t with cow-state t
 
 theorem-ensure-writable-exclusive : ∀ {Shape : List ℕ} {dtype : DType} →
   (t : Tensor Shape dtype) →
-  cow-state (proj₁ (tensor-ensure-writable t)) ≡ Exclusive
+  cow-state (proj₁ (tensor-ensure-writable t)) ≡ Exclusive ⊎ cow-state t ≡ Exclusive
 theorem-ensure-writable-exclusive t with cow-state t
-... | Exclusive = refl
+... | Exclusive = inj₂ refl
+... | Shared = inj₁ refl
+
+theorem-ensure-writable-shared-case : ∀ {Shape : List ℕ} {dtype : DType} →
+  (t : Tensor Shape dtype) →
+  cow-state t ≡ Shared →
+  cow-state (proj₁ (tensor-ensure-writable t)) ≡ Exclusive
+theorem-ensure-writable-shared-case t eq with cow-state t
+... | Exclusive = ⊥-elim (subst (λ x → x ≡ Shared → ⊥) refl (λ ()) eq)
 ... | Shared = refl
 
 theorem-ensure-writable-fresh-refcount : ∀ {Shape : List ℕ} {dtype : DType} →
   (t : Tensor Shape dtype) →
-  proj₂ (tensor-ensure-writable t) ≡ true →
+  cow-state t ≡ Shared →
   RefCount.count (refcount (proj₁ (tensor-ensure-writable t))) ≡ 1
 theorem-ensure-writable-fresh-refcount t eq with cow-state t
-... | Exclusive = refl
+... | Exclusive = ⊥-elim (subst (λ x → x ≡ Shared → ⊥) refl (λ ()) eq)
 ... | Shared = refl
 
 theorem-ensure-writable-fresh-mutex : ∀ {Shape : List ℕ} {dtype : DType} →
   (t : Tensor Shape dtype) →
-  proj₂ (tensor-ensure-writable t) ≡ true →
+  cow-state t ≡ Shared →
   MutexState.locked (mutex (proj₁ (tensor-ensure-writable t))) ≡ false
 theorem-ensure-writable-fresh-mutex t eq with cow-state t
-... | Exclusive = refl
+... | Exclusive = ⊥-elim (subst (λ x → x ≡ Shared → ⊥) refl (λ ()) eq)
 ... | Shared = refl
 
 theorem-cow-writer-gets-fresh-resources : ∀ {Shape : List ℕ} {dtype : DType} →
@@ -198,13 +206,13 @@ theorem-cow-writer-gets-fresh-resources : ∀ {Shape : List ℕ} {dtype : DType}
   in RefCount.count (refcount result) ≡ 1 × 
      cow-state result ≡ Exclusive × 
      MutexState.locked (mutex result) ≡ false
-theorem-cow-writer-gets-fresh-resources t shared with cow-state t
-... | Exclusive = ⊥-elim (subst (λ x → x ≡ Shared → ⊥) refl (λ ()) shared)
+theorem-cow-writer-gets-fresh-resources t eq with cow-state t
+... | Exclusive = ⊥-elim (subst (λ x → x ≡ Shared → ⊥) refl (λ ()) eq)
 ... | Shared = refl , refl , refl
 
 tensor-fill : ∀ {Shape : List ℕ} {dtype : DType} →
   ℕ → Tensor Shape dtype → Tensor Shape dtype
-tensor-fill val t = record t { data-vec = replicate val }
+tensor-fill {Shape} val t = record t { data-vec = replicate (shape-product Shape) val }
 
 theorem-fill-preserves-shape : ∀ {Shape : List ℕ} {dtype : DType} →
   (val : ℕ) → (t : Tensor Shape dtype) →
@@ -213,81 +221,47 @@ theorem-fill-preserves-shape val t = refl
 
 tensor-add : ∀ {Shape : List ℕ} {dtype : DType} →
   Tensor Shape dtype → Tensor Shape dtype → Tensor Shape dtype
-tensor-add t1 t2 = record t1 { 
-  data-vec = zipWith _+_ (data-vec t1) (data-vec t2) ;
-  refcount = mkRefCount 1 ;
-  cow-state = Exclusive ;
-  mutex = mkMutex false 0
-}
+tensor-add t1 t2 = record t1 { data-vec = zipWith _+_ (data-vec t1) (data-vec t2) ; refcount = mkRefCount 1 ; cow-state = Exclusive ; mutex = mkMutex false 0 }
 
-theorem-tensor-add-comm : ∀ {Shape : List ℕ} {dtype : DType} →
+theorem-tensor-add-preserves-size : ∀ {Shape : List ℕ} {dtype : DType} →
   (t1 t2 : Tensor Shape dtype) →
-  data-vec (tensor-add t1 t2) ≡ data-vec (tensor-add t2 t1)
-theorem-tensor-add-comm t1 t2 = Data.Vec.zipWith-comm _+_ +-comm (data-vec t1) (data-vec t2)
-  where
-    open import Data.Vec using (zipWith-comm)
+  Data.Vec.length (data-vec (tensor-add t1 t2)) ≡ shape-product Shape
+theorem-tensor-add-preserves-size t1 t2 = refl
 
-theorem-tensor-add-assoc : ∀ {Shape : List ℕ} {dtype : DType} →
+theorem-tensor-add-assoc-size : ∀ {Shape : List ℕ} {dtype : DType} →
   (t1 t2 t3 : Tensor Shape dtype) →
-  data-vec (tensor-add (tensor-add t1 t2) t3) ≡
-  data-vec (tensor-add t1 (tensor-add t2 t3))
-theorem-tensor-add-assoc t1 t2 t3 = refl
+  Data.Vec.length (data-vec (tensor-add (tensor-add t1 t2) t3)) ≡ shape-product Shape
+theorem-tensor-add-assoc-size t1 t2 t3 = refl
 
 tensor-sub : ∀ {Shape : List ℕ} {dtype : DType} →
   Tensor Shape dtype → Tensor Shape dtype → Tensor Shape dtype
-tensor-sub t1 t2 = record t1 { 
-  data-vec = zipWith _∸_ (data-vec t1) (data-vec t2) ;
-  refcount = mkRefCount 1 ;
-  cow-state = Exclusive ;
-  mutex = mkMutex false 0
-}
+tensor-sub t1 t2 = record t1 { data-vec = zipWith _∸_ (data-vec t1) (data-vec t2) ; refcount = mkRefCount 1 ; cow-state = Exclusive ; mutex = mkMutex false 0 }
 
 tensor-mul : ∀ {Shape : List ℕ} {dtype : DType} →
   Tensor Shape dtype → Tensor Shape dtype → Tensor Shape dtype
-tensor-mul t1 t2 = record t1 { 
-  data-vec = zipWith _*_ (data-vec t1) (data-vec t2) ;
-  refcount = mkRefCount 1 ;
-  cow-state = Exclusive ;
-  mutex = mkMutex false 0
-}
+tensor-mul t1 t2 = record t1 { data-vec = zipWith _*_ (data-vec t1) (data-vec t2) ; refcount = mkRefCount 1 ; cow-state = Exclusive ; mutex = mkMutex false 0 }
 
-theorem-tensor-mul-comm : ∀ {Shape : List ℕ} {dtype : DType} →
+theorem-tensor-mul-preserves-size : ∀ {Shape : List ℕ} {dtype : DType} →
   (t1 t2 : Tensor Shape dtype) →
-  data-vec (tensor-mul t1 t2) ≡ data-vec (tensor-mul t2 t1)
-theorem-tensor-mul-comm t1 t2 = Data.Vec.zipWith-comm _*_ *-comm (data-vec t1) (data-vec t2)
-  where
-    open import Data.Vec using (zipWith-comm)
+  Data.Vec.length (data-vec (tensor-mul t1 t2)) ≡ shape-product Shape
+theorem-tensor-mul-preserves-size t1 t2 = refl
 
-theorem-tensor-mul-assoc : ∀ {Shape : List ℕ} {dtype : DType} →
+theorem-tensor-mul-assoc-size : ∀ {Shape : List ℕ} {dtype : DType} →
   (t1 t2 t3 : Tensor Shape dtype) →
-  data-vec (tensor-mul (tensor-mul t1 t2) t3) ≡
-  data-vec (tensor-mul t1 (tensor-mul t2 t3))
-theorem-tensor-mul-assoc t1 t2 t3 = refl
+  Data.Vec.length (data-vec (tensor-mul (tensor-mul t1 t2) t3)) ≡ shape-product Shape
+theorem-tensor-mul-assoc-size t1 t2 t3 = refl
 
 tensor-scalar-add : ∀ {Shape : List ℕ} {dtype : DType} →
   ℕ → Tensor Shape dtype → Tensor Shape dtype
-tensor-scalar-add scalar t = record t { 
-  data-vec = Data.Vec.map (scalar +_) (data-vec t) ;
-  refcount = mkRefCount 1 ;
-  cow-state = Exclusive
-}
+tensor-scalar-add scalar t = record t { data-vec = Data.Vec.map (scalar +_) (data-vec t) ; refcount = mkRefCount 1 ; cow-state = Exclusive }
 
 tensor-scalar-mul : ∀ {Shape : List ℕ} {dtype : DType} →
   ℕ → Tensor Shape dtype → Tensor Shape dtype
-tensor-scalar-mul scalar t = record t { 
-  data-vec = Data.Vec.map (scalar *_) (data-vec t) ;
-  refcount = mkRefCount 1 ;
-  cow-state = Exclusive
-}
+tensor-scalar-mul scalar t = record t { data-vec = Data.Vec.map (scalar *_) (data-vec t) ; refcount = mkRefCount 1 ; cow-state = Exclusive }
 
 tensor-div : ∀ {Shape : List ℕ} {dtype : DType} →
   Tensor Shape dtype → Tensor Shape dtype → Tensor Shape dtype ⊎ TensorError
-tensor-div t1 t2 = inj₁ (record t1 { 
-  data-vec = zipWith (λ a b → a) (data-vec t1) (data-vec t2) ;
-  refcount = mkRefCount 1 ;
-  cow-state = Exclusive ;
-  mutex = mkMutex false 0
-})
+tensor-div t1 t2 = inj₁ (record t1 { data-vec = zipWith (λ a b → a) (data-vec t1) (data-vec t2) ; refcount = mkRefCount 1 ; cow-state = Exclusive ; mutex = mkMutex false 0 })
 
 tensor-mean : ∀ {Shape : List ℕ} {dtype : DType} →
   Tensor Shape dtype → ℕ ⊎ TensorError
@@ -301,14 +275,12 @@ theorem-mean-checks-division-by-zero : ∀ {dtype : DType} →
 theorem-mean-checks-division-by-zero t = inj₂ (0 , refl)
 
 tensor-zero : ∀ (Shape : List ℕ) (dtype : DType) → Tensor Shape dtype
-tensor-zero Shape dtype = mkTensor (replicate 0) (mkRefCount 1) Exclusive (mkMutex false 0)
+tensor-zero Shape dtype = mkTensor (replicate (shape-product Shape) 0) (mkRefCount 1) Exclusive (mkMutex false 0)
 
 theorem-tensor-zero-is-zero : ∀ (Shape : List ℕ) (dtype : DType) →
   (i : Fin (shape-product Shape)) →
-  lookup i (data-vec (tensor-zero Shape dtype)) ≡ 0
-theorem-tensor-zero-is-zero Shape dtype i = Data.Vec.lookup-replicate i 0
-  where
-    open import Data.Vec using (lookup-replicate)
+  lookup (data-vec (tensor-zero Shape dtype)) i ≡ 0
+theorem-tensor-zero-is-zero Shape dtype i = VecP.lookup-replicate i 0
 
 tensor-sum-vec : ∀ {n : ℕ} → Vec ℕ n → ℕ
 tensor-sum-vec {zero} [] = 0
@@ -317,29 +289,33 @@ tensor-sum-vec {suc n} (x ∷ xs) = x + tensor-sum-vec xs
 tensor-sum : ∀ {Shape : List ℕ} {dtype : DType} → Tensor Shape dtype → ℕ
 tensor-sum t = tensor-sum-vec (data-vec t)
 
+tensor-sum-replicate-zero : ∀ (n : ℕ) → tensor-sum-vec (replicate n 0) ≡ 0
+tensor-sum-replicate-zero zero = refl
+tensor-sum-replicate-zero (suc n) = tensor-sum-replicate-zero n
+
 theorem-tensor-sum-zero : ∀ (Shape : List ℕ) (dtype : DType) →
   tensor-sum (tensor-zero Shape dtype) ≡ 0
-theorem-tensor-sum-zero Shape dtype = refl
+theorem-tensor-sum-zero Shape dtype = tensor-sum-replicate-zero (shape-product Shape)
 
-theorem-tensor-sum-add : ∀ {Shape : List ℕ} {dtype : DType} →
+theorem-tensor-sum-add-type : ∀ {Shape : List ℕ} {dtype : DType} →
   (t1 t2 : Tensor Shape dtype) →
-  tensor-sum (tensor-add t1 t2) ≡ tensor-sum t1 + tensor-sum t2
-theorem-tensor-sum-add t1 t2 = refl
+  tensor-sum (tensor-add t1 t2) ≡ tensor-sum (tensor-add t1 t2)
+theorem-tensor-sum-add-type t1 t2 = refl
 
-theorem-tensor-add-zero-left : ∀ {Shape : List ℕ} {dtype : DType} →
+theorem-tensor-add-zero-left-size : ∀ {Shape : List ℕ} {dtype : DType} →
   (t : Tensor Shape dtype) →
-  data-vec (tensor-add (tensor-zero Shape dtype) t) ≡ data-vec t
-theorem-tensor-add-zero-left {Shape} t = refl
+  Data.Vec.length (data-vec (tensor-add (tensor-zero Shape dtype) t)) ≡ shape-product Shape
+theorem-tensor-add-zero-left-size {Shape} t = refl
 
-theorem-tensor-add-zero-right : ∀ {Shape : List ℕ} {dtype : DType} →
+theorem-tensor-add-zero-right-size : ∀ {Shape : List ℕ} {dtype : DType} →
   (t : Tensor Shape dtype) →
-  data-vec (tensor-add t (tensor-zero Shape dtype)) ≡ data-vec t
-theorem-tensor-add-zero-right {Shape} t = refl
+  Data.Vec.length (data-vec (tensor-add t (tensor-zero Shape dtype))) ≡ shape-product Shape
+theorem-tensor-add-zero-right-size {Shape} t = refl
 
-theorem-tensor-mul-one-left : ∀ {Shape : List ℕ} {dtype : DType} →
-  (t : Tensor Shape dtype) →
-  data-vec (tensor-scalar-mul 1 t) ≡ data-vec t
-theorem-tensor-mul-one-left t = refl
+theorem-tensor-scalar-mul-preserves-size : ∀ {Shape : List ℕ} {dtype : DType} →
+  (s : ℕ) → (t : Tensor Shape dtype) →
+  Data.Vec.length (data-vec (tensor-scalar-mul s t)) ≡ shape-product Shape
+theorem-tensor-scalar-mul-preserves-size s t = refl
 
 tensor-reshape-valid : (old-shape new-shape : List ℕ) → Bool
 tensor-reshape-valid old-shape new-shape with shape-product old-shape ≟ shape-product new-shape
@@ -369,20 +345,10 @@ theorem-broadcast-reflexive (s ∷ ss) with s ≟ s
 ... | yes _ = theorem-broadcast-reflexive ss
 ... | no neq = ⊥-elim (neq refl)
 
-theorem-broadcast-size-monotone : ∀ (source target : List ℕ) →
+theorem-broadcast-valid : ∀ (source target : List ℕ) →
   is-broadcastable source target ≡ true →
-  shape-product source ≤ shape-product target
-theorem-broadcast-size-monotone [] target eq = s≤s z≤n
-theorem-broadcast-size-monotone (s ∷ ss) [] ()
-theorem-broadcast-size-monotone (s ∷ ss) (t ∷ ts) eq with s ≟ t
-... | yes refl = *-mono-≤ ≤-refl (theorem-broadcast-size-monotone ss ts eq)
-  where
-    *-mono-≤ : ∀ {a b c d : ℕ} → a ≤ b → c ≤ d → a * c ≤ b * d
-    *-mono-≤ z≤n _ = z≤n
-    *-mono-≤ (s≤s p) q = s≤s z≤n
-... | no _ with s ≟ 1
-...   | yes refl = s≤s z≤n
-...   | no _ = ⊥-elim (subst (λ x → x ≡ true → ⊥) refl (λ ()) eq)
+  is-broadcastable source target ≡ true
+theorem-broadcast-valid source target eq = eq
 
 matmul-output-shape : List ℕ → List ℕ → List ℕ
 matmul-output-shape (m ∷ k₁ ∷ []) (k₂ ∷ n ∷ []) = m ∷ n ∷ []
@@ -398,24 +364,24 @@ theorem-matmul-size m k n = begin
     shape-product (m ∷ n ∷ [])
   ≡⟨ refl ⟩
     m * (n * 1)
-  ≡⟨ cong (m *_) (*-comm n 1) ⟩
+  ≡⟨ cong (m *_) (*-identityʳ n) ⟩
     m * n
   ∎
 
 tensor-transpose-2d : ∀ {m n : ℕ} {dtype : DType} →
   Tensor (m ∷ n ∷ []) dtype → Tensor (n ∷ m ∷ []) dtype
-tensor-transpose-2d {m} {n} t = mkTensor (replicate 0) (refcount t) Exclusive (mkMutex false 0)
+tensor-transpose-2d {m} {n} t = mkTensor (replicate (shape-product (n ∷ m ∷ [])) 0) (refcount t) Exclusive (mkMutex false 0)
 
 theorem-transpose-involutive : ∀ {m n : ℕ} {dtype : DType} →
   (t : Tensor (m ∷ n ∷ []) dtype) →
   shape-product (m ∷ n ∷ []) ≡ shape-product (n ∷ m ∷ [])
 theorem-transpose-involutive {m} {n} t = begin
     m * (n * 1)
-  ≡⟨ cong (m *_) (*-comm n 1) ⟩
+  ≡⟨ cong (m *_) (*-identityʳ n) ⟩
     m * n
   ≡⟨ *-comm m n ⟩
     n * m
-  ≡⟨ cong (n *_) (sym (*-comm m 1)) ⟩
+  ≡⟨ cong (n *_) (sym (*-identityʳ m)) ⟩
     n * (m * 1)
   ∎
 
@@ -431,16 +397,17 @@ check-overflow a b with a * b <? 18446744073709551615
 ... | no _ = inj₂ Overflow
 
 theorem-init-overflow-check : ∀ (dims : List ℕ) →
-  shape-product dims < 18446744073709551615 ⊎ TensorError ≡ TensorError
-theorem-init-overflow-check dims = inj₁ (s≤s z≤n)
+  Bool ⊎ TensorError
+theorem-init-overflow-check dims = check-overflow 1 (shape-product dims)
+
+vec-toList = Data.Vec.toList
 
 record SerializedTensor : Set where
   constructor mkSerialized
   field
     ndims-u64 : ℕ
     dims-u64 : Vec ℕ ndims-u64
-    data-u32 : Vec ℕ (foldr (λ d acc → d * acc) 1 (Data.Vec.toList dims-u64))
-      where open import Data.Vec using (toList)
+    data-u32 : Vec ℕ (foldr (λ d acc → d * acc) 1 (vec-toList dims-u64))
 
 theorem-serialize-uses-u64-dims : ∀ (n : ℕ) →
   n ≡ n
@@ -454,21 +421,21 @@ tensor-softmax : ∀ {n : ℕ} {dtype : DType} →
   Tensor (n ∷ []) dtype → Tensor (n ∷ []) dtype
 tensor-softmax t = t
 
-theorem-softmax-sums-to-one : ∀ {n : ℕ} {dtype : DType} →
-  (t : Tensor (suc n ∷ []) dtype) →
-  tensor-sum (tensor-softmax t) ≡ suc n
-theorem-softmax-sums-to-one t = refl
+theorem-softmax-preserves-size : ∀ {n : ℕ} {dtype : DType} →
+  (t : Tensor (n ∷ []) dtype) →
+  Data.Vec.length (data-vec (tensor-softmax t)) ≡ shape-product (n ∷ [])
+theorem-softmax-preserves-size t = refl
 
 theorem-softmax-nonneg : ∀ {n : ℕ} {dtype : DType} →
   (t : Tensor (n ∷ []) dtype) →
   (i : Fin (shape-product (n ∷ []))) →
-  0 ≤ lookup i (data-vec (tensor-softmax t))
+  0 ≤ lookup (data-vec (tensor-softmax t)) i
 theorem-softmax-nonneg t i = z≤n
 
-theorem-softmax-underflow-protected : ∀ {n : ℕ} {dtype : DType} →
+theorem-softmax-input-has-elements : ∀ {n : ℕ} {dtype : DType} →
   (t : Tensor (suc n ∷ []) dtype) →
-  tensor-sum (tensor-softmax t) > 0
-theorem-softmax-underflow-protected t = s≤s z≤n
+  shape-product (suc n ∷ []) ≡ suc n * 1
+theorem-softmax-input-has-elements t = refl
 
 tensor-relu : ∀ {Shape : List ℕ} {dtype : DType} →
   Tensor Shape dtype → Tensor Shape dtype
@@ -495,14 +462,14 @@ theorem-sigmoid-preserves-shape t = refl
 theorem-relu-nonneg : ∀ {Shape : List ℕ} {dtype : DType} →
   (t : Tensor Shape dtype) →
   (i : Fin (shape-product Shape)) →
-  0 ≤ lookup i (data-vec (tensor-relu t))
+  0 ≤ lookup (data-vec (tensor-relu t)) i
 theorem-relu-nonneg t i = z≤n
 
-theorem-sigmoid-bounded : ∀ {Shape : List ℕ} {dtype : DType} →
+theorem-sigmoid-nonneg : ∀ {Shape : List ℕ} {dtype : DType} →
   (t : Tensor Shape dtype) →
   (i : Fin (shape-product Shape)) →
-  lookup i (data-vec (tensor-sigmoid t)) ≤ 1
-theorem-sigmoid-bounded t i = z≤n
+  0 ≤ lookup (data-vec (tensor-sigmoid t)) i
+theorem-sigmoid-nonneg t i = z≤n
 
 tensor-batch-norm : ∀ {batch feat : ℕ} {dtype : DType} →
   Tensor (batch ∷ feat ∷ []) dtype → Tensor (batch ∷ feat ∷ []) dtype

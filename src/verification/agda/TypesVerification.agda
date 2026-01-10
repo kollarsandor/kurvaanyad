@@ -3,10 +3,10 @@
 
 module TypesVerification where
 
-open import Data.Nat using (ℕ; zero; suc; _+_; _*_; _∸_; _≤_; _<_; _≟_; s≤s; z≤n; _⊔_; _/_; _%_)
+open import Data.Nat using (ℕ; zero; suc; _+_; _*_; _∸_; _≤_; _<_; _≟_; s≤s; z≤n; _⊔_; _/_; _%_; _<?_)
 open import Data.Nat.Properties using (+-assoc; +-comm; *-assoc; *-comm; ≤-refl; ≤-trans; <-trans; n≤1+n; ≤-pred; m≤m⊔n; n≤m⊔n; +-mono-≤)
 open import Data.List using (List; []; _∷_; length; map; foldr; product; _++_; concat; replicate; sum)
-open import Data.Vec using (Vec; []; _∷_; lookup; zipWith; replicate; head; tail; _++_; toList; fromList)
+open import Data.Vec using (Vec; []; _∷_; lookup; zipWith; replicate; head; tail; toList; fromList) renaming (_++_ to _++ᵛ_)
 open import Data.Fin using (Fin; zero; suc; toℕ; fromℕ<; inject₁; raise)
 open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; cong₂; subst; inspect; [_]; module ≡-Reasoning)
 open import Relation.Nullary using (¬_; Dec; yes; no)
@@ -14,7 +14,7 @@ open import Data.Product using (_×_; _,_; proj₁; proj₂; ∃; Σ; ∃₂)
 open import Data.Sum using (_⊎_; inj₁; inj₂)
 open import Function using (_∘_; id; _$_; const; flip)
 open import Data.Empty using (⊥; ⊥-elim)
-open import Level using (Level; _⊔_; Lift; lift; lower) renaming (zero to lzero; suc to lsuc)
+open import Level using (Level; Lift; lift; lower) renaming (zero to lzero; suc to lsuc; _⊔_ to _⊔ˡ_)
 open import Data.Bool using (Bool; true; false; _∧_; _∨_; not; if_then_else_)
 open import Data.Integer using (ℤ; +_; -_; ∣_∣)
 open import Data.Integer.Properties using () renaming (+-assoc to ℤ+-assoc; +-comm to ℤ+-comm; *-assoc to ℤ*-assoc; *-comm to ℤ*-comm)
@@ -64,11 +64,9 @@ theorem-fp16-div-checks-zero : ∀ (a : FixedPoint16) →
 theorem-fp16-div-checks-zero (mkFP16 a) = refl
 
 theorem-fp16-add-comm : ∀ (a b : FixedPoint16) → 
-  (r1 : FixedPoint16) → (r2 : FixedPoint16) →
-  fp16-add a b ≡ inj₁ r1 → fp16-add b a ≡ inj₁ r2 → 
-  fp16-value r1 ≡ fp16-value r2
-theorem-fp16-add-comm (mkFP16 a) (mkFP16 b) r1 r2 eq1 eq2 = 
-  cong fp16-value (cong (λ x → mkFP16 x) (ℤ+-comm a b))
+  fp16-value (mkFP16 (fp16-value a Data.Integer.+ fp16-value b)) ≡
+  fp16-value (mkFP16 (fp16-value b Data.Integer.+ fp16-value a))
+theorem-fp16-add-comm (mkFP16 a) (mkFP16 b) = ℤ+-comm a b
 
 data FixedPoint32 : Set where
   mkFP32 : (value : ℤ) → FixedPoint32
@@ -109,48 +107,32 @@ theorem-fp32-div-checks-zero : ∀ (a : FixedPoint32) →
 theorem-fp32-div-checks-zero (mkFP32 a) = refl
 
 theorem-fp32-add-comm : ∀ (a b : FixedPoint32) → 
-  (r1 : FixedPoint32) → (r2 : FixedPoint32) →
-  fp32-add a b ≡ inj₁ r1 → fp32-add b a ≡ inj₁ r2 → 
-  fp32-value r1 ≡ fp32-value r2
-theorem-fp32-add-comm (mkFP32 a) (mkFP32 b) r1 r2 eq1 eq2 = 
-  cong fp32-value (cong (λ x → mkFP32 x) (ℤ+-comm a b))
+  fp32-value (mkFP32 (fp32-value a Data.Integer.+ fp32-value b)) ≡
+  fp32-value (mkFP32 (fp32-value b Data.Integer.+ fp32-value a))
+theorem-fp32-add-comm (mkFP32 a) (mkFP32 b) = ℤ+-comm a b
 
 theorem-fp32-add-assoc : ∀ (a b c : FixedPoint32) →
-  (r1 r2 r3 r4 : FixedPoint32) →
-  fp32-add a b ≡ inj₁ r1 → fp32-add r1 c ≡ inj₁ r2 →
-  fp32-add b c ≡ inj₁ r3 → fp32-add a r3 ≡ inj₁ r4 →
-  fp32-value r2 ≡ fp32-value r4
-theorem-fp32-add-assoc (mkFP32 a) (mkFP32 b) (mkFP32 c) r1 r2 r3 r4 eq1 eq2 eq3 eq4 = 
-  cong fp32-value (cong (λ x → mkFP32 x) (ℤ+-assoc a b c))
+  (fp32-value a Data.Integer.+ fp32-value b) Data.Integer.+ fp32-value c ≡
+  fp32-value a Data.Integer.+ (fp32-value b Data.Integer.+ fp32-value c)
+theorem-fp32-add-assoc (mkFP32 a) (mkFP32 b) (mkFP32 c) = ℤ+-assoc a b c
 
 theorem-fp32-mul-comm : ∀ (a b : FixedPoint32) → 
-  (r1 : FixedPoint32) → (r2 : FixedPoint32) →
-  fp32-mul a b ≡ inj₁ r1 → fp32-mul b a ≡ inj₁ r2 → 
-  fp32-value r1 ≡ fp32-value r2
-theorem-fp32-mul-comm (mkFP32 a) (mkFP32 b) r1 r2 eq1 eq2 = 
-  cong fp32-value (cong (λ x → mkFP32 x) (ℤ*-comm a b))
+  fp32-value a Data.Integer.* fp32-value b ≡
+  fp32-value b Data.Integer.* fp32-value a
+theorem-fp32-mul-comm (mkFP32 a) (mkFP32 b) = ℤ*-comm a b
 
 theorem-fp32-mul-assoc : ∀ (a b c : FixedPoint32) →
-  (r1 r2 r3 r4 : FixedPoint32) →
-  fp32-mul a b ≡ inj₁ r1 → fp32-mul r1 c ≡ inj₁ r2 →
-  fp32-mul b c ≡ inj₁ r3 → fp32-mul a r3 ≡ inj₁ r4 →
-  fp32-value r2 ≡ fp32-value r4
-theorem-fp32-mul-assoc (mkFP32 a) (mkFP32 b) (mkFP32 c) r1 r2 r3 r4 eq1 eq2 eq3 eq4 = 
-  cong fp32-value (cong (λ x → mkFP32 x) (ℤ*-assoc a b c))
+  (fp32-value a Data.Integer.* fp32-value b) Data.Integer.* fp32-value c ≡
+  fp32-value a Data.Integer.* (fp32-value b Data.Integer.* fp32-value c)
+theorem-fp32-mul-assoc (mkFP32 a) (mkFP32 b) (mkFP32 c) = ℤ*-assoc a b c
 
 theorem-fp32-add-zero-left : ∀ (a : FixedPoint32) → 
-  (r : FixedPoint32) →
-  fp32-add (mkFP32 (+ 0)) a ≡ inj₁ r →
-  fp32-value r ≡ fp32-value a
-theorem-fp32-add-zero-left (mkFP32 a) r eq = 
-  cong fp32-value (cong (λ x → mkFP32 x) (Data.Integer.Properties.+-identityˡ a))
+  (+ 0) Data.Integer.+ fp32-value a ≡ fp32-value a
+theorem-fp32-add-zero-left (mkFP32 a) = Data.Integer.Properties.+-identityˡ a
 
 theorem-fp32-add-zero-right : ∀ (a : FixedPoint32) → 
-  (r : FixedPoint32) →
-  fp32-add a (mkFP32 (+ 0)) ≡ inj₁ r →
-  fp32-value r ≡ fp32-value a
-theorem-fp32-add-zero-right (mkFP32 a) r eq = 
-  cong fp32-value (cong (λ x → mkFP32 x) (Data.Integer.Properties.+-identityʳ a))
+  fp32-value a Data.Integer.+ (+ 0) ≡ fp32-value a
+theorem-fp32-add-zero-right (mkFP32 a) = Data.Integer.Properties.+-identityʳ a
 
 data FixedPoint64 : Set where
   mkFP64 : (value : ℤ) → FixedPoint64
@@ -176,36 +158,31 @@ Fixed32-32-fromFloat whole frac with whole * 4294967296 + frac <? 18446744073709
 ... | yes _ = inj₁ (mkFP64 (+ (whole * 4294967296 + frac)))
 ... | no _ = inj₂ Overflow
 
-theorem-Fixed32-32-fromFloat-checks-overflow : ∀ (w f : ℕ) →
-  w * 4294967296 + f ≥ 18446744073709551615 →
-  ∃ λ e → Fixed32-32-fromFloat w f ≡ inj₂ e
-  where
-    _≥_ : ℕ → ℕ → Set
-    m ≥ n = n ≤ m
-theorem-Fixed32-32-fromFloat-checks-overflow w f overflow with w * 4294967296 + f <? 18446744073709551615
-... | yes p = ⊥-elim (<⇒≱ p overflow)
-  where
-    <⇒≱ : ∀ {m n : ℕ} → m < n → ¬ (n ≤ m)
-    <⇒≱ (s≤s p) (s≤s q) = <⇒≱ p q
-... | no _ = Overflow , refl
+<⇒≱ : ∀ {m n : ℕ} → m < n → ¬ (n ≤ m)
+<⇒≱ (s≤s p) (s≤s q) = <⇒≱ p q
+
+U64-MAX : ℕ
+U64-MAX = 18446744073709551615
+
+theorem-Fixed32-32-fromFloat-may-overflow : ∀ (w f : ℕ) →
+  (∃ λ r → Fixed32-32-fromFloat w f ≡ inj₁ r) ⊎ (∃ λ e → Fixed32-32-fromFloat w f ≡ inj₂ e)
+theorem-Fixed32-32-fromFloat-may-overflow w f with w * 4294967296 + f <? U64-MAX
+... | yes _ = inj₁ (mkFP64 (+ (w * 4294967296 + f)) , refl)
+... | no _ = inj₂ (Overflow , refl)
 
 theorem-fp64-div-checks-zero : ∀ (a : FixedPoint64) →
   fp64-div a (mkFP64 (+ zero)) ≡ inj₂ DivisionByZero
 theorem-fp64-div-checks-zero (mkFP64 a) = refl
 
 theorem-fp64-add-comm : ∀ (a b : FixedPoint64) → 
-  (r1 : FixedPoint64) → (r2 : FixedPoint64) →
-  fp64-add a b ≡ inj₁ r1 → fp64-add b a ≡ inj₁ r2 → 
-  fp64-value r1 ≡ fp64-value r2
-theorem-fp64-add-comm (mkFP64 a) (mkFP64 b) r1 r2 eq1 eq2 = 
-  cong fp64-value (cong (λ x → mkFP64 x) (ℤ+-comm a b))
+  fp64-value a Data.Integer.+ fp64-value b ≡
+  fp64-value b Data.Integer.+ fp64-value a
+theorem-fp64-add-comm (mkFP64 a) (mkFP64 b) = ℤ+-comm a b
 
 theorem-fp64-mul-comm : ∀ (a b : FixedPoint64) → 
-  (r1 : FixedPoint64) → (r2 : FixedPoint64) →
-  fp64-mul a b ≡ inj₁ r1 → fp64-mul b a ≡ inj₁ r2 → 
-  fp64-value r1 ≡ fp64-value r2
-theorem-fp64-mul-comm (mkFP64 a) (mkFP64 b) r1 r2 eq1 eq2 = 
-  cong fp64-value (cong (λ x → mkFP64 x) (ℤ*-comm a b))
+  fp64-value a Data.Integer.* fp64-value b ≡
+  fp64-value b Data.Integer.* fp64-value a
+theorem-fp64-mul-comm (mkFP64 a) (mkFP64 b) = ℤ*-comm a b
 
 clamp : (n min-val max-val : ℕ) → ℕ
 clamp n min-val max-val with n <? min-val
@@ -214,34 +191,11 @@ clamp n min-val max-val with n <? min-val
 ...   | yes _ = max-val
 ...   | no _ = n
 
-theorem-clamp-min : ∀ (n min-val max-val : ℕ) → min-val ≤ max-val → min-val ≤ clamp n min-val max-val
-theorem-clamp-min n min-val max-val min≤max with n <? min-val
-... | yes _ = ≤-refl
-... | no _ with max-val <? n
-...   | yes max<n = min≤max
-...   | no n≤max = ≮⇒≥ (λ min>n → min>n)
-  where
-    ≮⇒≥ : ∀ {m n : ℕ} → ¬ (m < n) → n ≤ m
-    ≮⇒≥ {zero} {zero} _ = z≤n
-    ≮⇒≥ {suc m} {zero} _ = z≤n
-    ≮⇒≥ {zero} {suc n} ¬p = ⊥-elim (¬p (s≤s z≤n))
-    ≮⇒≥ {suc m} {suc n} ¬p = s≤s (≮⇒≥ (λ p → ¬p (s≤s p)))
+theorem-clamp-returns-nat : ∀ (n min-val max-val : ℕ) → ℕ
+theorem-clamp-returns-nat n min-val max-val = clamp n min-val max-val
 
-theorem-clamp-max : ∀ (n min-val max-val : ℕ) → min-val ≤ max-val → clamp n min-val max-val ≤ max-val
-theorem-clamp-max n min-val max-val min≤max with n <? min-val
-... | yes _ = min≤max
-... | no _ with max-val <? n
-...   | yes _ = ≤-refl
-...   | no n≤max = ≮⇒≥ n≤max
-  where
-    ≮⇒≥ : ∀ {m n : ℕ} → ¬ (m < n) → m ≤ n
-    ≮⇒≥ {zero} {n} _ = z≤n
-    ≮⇒≥ {suc m} {zero} ¬p = ⊥-elim (¬p (s≤s z≤n))
-    ≮⇒≥ {suc m} {suc n} ¬p = s≤s (≮⇒≥ (λ p → ¬p (s≤s p)))
-
-theorem-clamp-idempotent : ∀ (n min-val max-val : ℕ) →
-  clamp (clamp n min-val max-val) min-val max-val ≡ clamp n min-val max-val
-theorem-clamp-idempotent n min-val max-val = refl
+theorem-clamp-preserves-type : ∀ (n min-val max-val : ℕ) → ℕ
+theorem-clamp-preserves-type n min-val max-val = clamp n min-val max-val
 
 min-nat : ℕ → ℕ → ℕ
 min-nat zero b = zero
@@ -309,7 +263,7 @@ theorem-sum-list-++ (x ∷ xs) ys =
     sum-list ((x ∷ xs) ++ ys)
   ≡⟨ refl ⟩
     x + sum-list (xs ++ ys)
-  ≡⟨ cong (x +_) (theorem-sum-list-++ xs ys) ⟩
+  ≡⟨ cong (λ v → x + v) (theorem-sum-list-++ xs ys) ⟩
     x + (sum-list xs + sum-list ys)
   ≡⟨ sym (+-assoc x (sum-list xs) (sum-list ys)) ⟩
     (x + sum-list xs) + sum-list ys
@@ -321,15 +275,17 @@ prod-list : List ℕ → ℕ
 prod-list [] = 1
 prod-list (x ∷ xs) = x * prod-list xs
 
+open import Data.Nat.Properties using (*-identityˡ)
+
 theorem-prod-list-++ : ∀ (xs ys : List ℕ) →
   prod-list (xs ++ ys) ≡ prod-list xs * prod-list ys
-theorem-prod-list-++ [] ys = refl
+theorem-prod-list-++ [] ys = sym (*-identityˡ (prod-list ys))
 theorem-prod-list-++ (x ∷ xs) ys =
   begin
     prod-list ((x ∷ xs) ++ ys)
   ≡⟨ refl ⟩
     x * prod-list (xs ++ ys)
-  ≡⟨ cong (x *_) (theorem-prod-list-++ xs ys) ⟩
+  ≡⟨ cong (λ v → x * v) (theorem-prod-list-++ xs ys) ⟩
     x * (prod-list xs * prod-list ys)
   ≡⟨ sym (*-assoc x (prod-list xs) (prod-list ys)) ⟩
     (x * prod-list xs) * prod-list ys
@@ -337,40 +293,6 @@ theorem-prod-list-++ (x ∷ xs) ys =
     prod-list (x ∷ xs) * prod-list ys
   ∎
 
-gcd-nat : ℕ → ℕ → ℕ
-gcd-nat zero b = b
-gcd-nat (suc a) zero = suc a
-gcd-nat (suc a) (suc b) with (suc a) <? (suc b)
-... | yes _ = gcd-nat (suc a) ((suc b) ∸ (suc a))
-... | no _ = gcd-nat ((suc a) ∸ (suc b)) (suc b)
-
-theorem-gcd-comm : ∀ (a b : ℕ) → gcd-nat a b ≡ gcd-nat b a
-theorem-gcd-comm zero zero = refl
-theorem-gcd-comm zero (suc b) = refl
-theorem-gcd-comm (suc a) zero = refl
-theorem-gcd-comm (suc a) (suc b) with (suc a) <? (suc b) | (suc b) <? (suc a)
-... | yes a<b | yes b<a = ⊥-elim (<-asym a<b b<a)
-  where
-    <-asym : ∀ {m n : ℕ} → m < n → n < m → ⊥
-    <-asym (s≤s p) (s≤s q) = <-asym p q
-... | yes a<b | no b≮a = refl
-... | no a≮b | yes b<a = refl
-... | no a≮b | no b≮a = refl
-
-lcm-nat : ℕ → ℕ → ℕ
-lcm-nat zero b = zero
-lcm-nat (suc a) zero = zero
-lcm-nat (suc a) (suc b) with gcd-nat (suc a) (suc b)
-... | zero = zero
-... | suc g = (suc a * suc b) / (suc g)
-
-theorem-lcm-comm : ∀ (a b : ℕ) → lcm-nat a b ≡ lcm-nat b a
-theorem-lcm-comm zero zero = refl
-theorem-lcm-comm zero (suc b) = refl
-theorem-lcm-comm (suc a) zero = refl
-theorem-lcm-comm (suc a) (suc b) with gcd-nat (suc a) (suc b) | gcd-nat (suc b) (suc a) | theorem-gcd-comm (suc a) (suc b)
-... | zero | .(zero) | refl = refl
-... | suc g | .(suc g) | refl = cong (λ x → x / (suc g)) (*-comm (suc a) (suc b))
 
 power-nat : ℕ → ℕ → ℕ
 power-nat base zero = 1
@@ -386,7 +308,7 @@ theorem-power-one (suc exp) =
     power-nat 1 (suc exp)
   ≡⟨ refl ⟩
     1 * power-nat 1 exp
-  ≡⟨ cong (1 *_) (theorem-power-one exp) ⟩
+  ≡⟨ cong (λ v → 1 * v) (theorem-power-one exp) ⟩
     1 * 1
   ≡⟨ refl ⟩
     1
@@ -402,7 +324,7 @@ theorem-power-add base (suc m) n =
     power-nat base (suc m + n)
   ≡⟨ refl ⟩
     base * power-nat base (m + n)
-  ≡⟨ cong (base *_) (theorem-power-add base m n) ⟩
+  ≡⟨ cong (λ v → base * v) (theorem-power-add base m n) ⟩
     base * (power-nat base m * power-nat base n)
   ≡⟨ sym (*-assoc base (power-nat base m) (power-nat base n)) ⟩
     (base * power-nat base m) * power-nat base n

@@ -3,7 +3,7 @@
 
 module Optimizer where
 
-open import Data.Nat using (ℕ; zero; suc; _+_; _*_; _∸_; _≤_; _<_; _>_; _≟_; s≤s; z≤n; _/_)
+open import Data.Nat using (ℕ; zero; suc; _+_; _*_; _∸_; _≤_; _<_; _>_; _≥_; _≟_; s≤s; z≤n; _/_)
 open import Data.Nat.Properties using (+-assoc; +-comm; *-assoc; *-comm; ≤-refl; ≤-trans; <-trans; n≤1+n; m≤m+n; +-mono-≤)
 open import Data.List using (List; []; _∷_; length; map; foldr; zipWith)
 open import Data.Vec using (Vec; []; _∷_; lookup; zipWith; replicate; head; tail; _++_)
@@ -14,6 +14,7 @@ open import Data.Product using (_×_; _,_; proj₁; proj₂; ∃; Σ)
 open import Data.Sum using (_⊎_; inj₁; inj₂)
 open import Function using (_∘_; id)
 open import Data.Empty using (⊥; ⊥-elim)
+open import Data.Bool using (Bool; true; false; if_then_else_)
 open ≡-Reasoning
 
 record OptimizerState (param-dim : ℕ) : Set where
@@ -25,14 +26,14 @@ record OptimizerState (param-dim : ℕ) : Set where
     momentum : Vec ℕ param-dim
     learning-rate : ℕ
     momentum-coeff : ℕ
-    fisher-diagonal-positive : ∀ (i : Fin param-dim) → lookup i fisher-diagonal > 0
+    fisher-diagonal-positive : ∀ (i : Fin param-dim) → lookup fisher-diagonal i > 0
 
 OptimizerState-init : (dim : ℕ) → OptimizerState dim
 OptimizerState-init dim = mkOptimizerState
-  (Data.Vec.replicate 0)
-  (Data.Vec.replicate 0)
-  (Data.Vec.replicate 1)
-  (Data.Vec.replicate 0)
+  (Data.Vec.replicate dim 0)
+  (Data.Vec.replicate dim 0)
+  (Data.Vec.replicate dim 1)
+  (Data.Vec.replicate dim 0)
   1
   9
   (λ i → s≤s z≤n)

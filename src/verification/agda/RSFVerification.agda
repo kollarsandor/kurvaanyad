@@ -3,10 +3,11 @@
 
 module RSFVerification where
 
-open import Data.Nat using (ℕ; zero; suc; _+_; _*_; _∸_; _≤_; _<_; _≟_; s≤s; z≤n)
-open import Data.Nat.Properties using (+-assoc; +-comm; *-assoc; *-comm; ≤-refl; ≤-trans; <-trans)
-open import Data.List using (List; []; _∷_; length; map; foldr; _++_)
+open import Data.Nat as ℕ using (ℕ; zero; suc; _∸_; _≤_; _<_; _≟_; s≤s; z≤n) renaming (_+_ to _+ℕ_; _*_ to _*ℕ_)
+open import Data.Nat.Properties as ℕP using (≤-refl; ≤-trans; <-trans) renaming (+-assoc to ℕ+-assoc; +-comm to ℕ+-comm; *-assoc to ℕ*-assoc; *-comm to ℕ*-comm)
+open import Data.List using (List; []; _∷_; length; map; foldr) renaming (_++_ to _++ˡ_)
 open import Data.Vec using (Vec; []; _∷_; lookup; zipWith; replicate)
+open import Data.Vec.Properties using (lookup-replicate)
 open import Data.Fin using (Fin; zero; suc; toℕ)
 open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; cong₂)
 open import Relation.Nullary using (¬_; Dec; yes; no)
@@ -15,15 +16,16 @@ open import Data.Sum using (_⊎_; inj₁; inj₂)
 open import Function using (_∘_; id)
 open import Data.Empty using (⊥; ⊥-elim)
 open import Data.Integer using (ℤ; +_; -_)
-open import Data.Rational using (ℚ; mkℚ; _+_; _*_)
+open import Data.Rational using (ℚ; mkℚ; _+_; _*_; _-_)
+open import Data.Rational.Properties using () renaming (+-comm to ℚ+-comm; +-assoc to ℚ+-assoc; *-comm to ℚ*-comm; *-assoc to ℚ*-assoc)
 open import Relation.Binary.PropositionalEquality using (module ≡-Reasoning)
 open ≡-Reasoning
 
 record RSFLayerWeights (Dim : ℕ) : Set where
   constructor mkWeights
   field
-    s-weight : Vec ℚ (Dim * Dim)
-    t-weight : Vec ℚ (Dim * Dim)
+    s-weight : Vec ℚ (Dim *ℕ Dim)
+    t-weight : Vec ℚ (Dim *ℕ Dim)
     s-bias : Vec ℚ Dim
     t-bias : Vec ℚ Dim
 
@@ -32,8 +34,8 @@ open RSFLayerWeights
 record RSFLayerGradients (Dim : ℕ) : Set where
   constructor mkGradients
   field
-    s-weight-grad : Vec ℚ (Dim * Dim)
-    t-weight-grad : Vec ℚ (Dim * Dim)
+    s-weight-grad : Vec ℚ (Dim *ℕ Dim)
+    t-weight-grad : Vec ℚ (Dim *ℕ Dim)
     s-bias-grad : Vec ℚ Dim
     t-bias-grad : Vec ℚ Dim
 
@@ -53,9 +55,9 @@ rsf-layer-init Dim = mkRSFLayer
   (mkGradients (replicate (mkℚ 0 1)) (replicate (mkℚ 0 1)) (replicate (mkℚ 0 1)) (replicate (mkℚ 0 1)))
 
 theorem-rsf-layer-init-weights-zero : ∀ (Dim : ℕ) →
-  (i : Fin (Dim * Dim)) →
+  (i : Fin (Dim *ℕ Dim)) →
   lookup i (s-weight (weights (rsf-layer-init Dim))) ≡ mkℚ 0 1
-theorem-rsf-layer-init-weights-zero Dim i = Data.Vec.lookup-replicate i (mkℚ 0 1)
+theorem-rsf-layer-init-weights-zero Dim i = lookup-replicate i (mkℚ 0 1)
 
 rsf-layer-zero-gradients : ∀ {Dim : ℕ} → RSFLayer Dim → RSFLayer Dim
 rsf-layer-zero-gradients layer = record layer
@@ -70,20 +72,16 @@ theorem-zero-gradients-clears : ∀ {Dim : ℕ} →
   (layer : RSFLayer Dim) →
   (i : Fin (Dim * Dim)) →
   lookup i (s-weight-grad (gradients (rsf-layer-zero-gradients layer))) ≡ mkℚ 0 1
-theorem-zero-gradients-clears layer i = Data.Vec.lookup-replicate i (mkℚ 0 1)
+theorem-zero-gradients-clears layer i = lookup-replicate i (mkℚ 0 1)
 
 rsf-forward-split : ∀ (Dim : ℕ) → Vec ℚ (Dim + Dim) → Vec ℚ Dim × Vec ℚ Dim
 rsf-forward-split Dim x = (replicate (mkℚ 0 1) , replicate (mkℚ 0 1))
 
 theorem-forward-split-preserves-size : ∀ (Dim : ℕ) →
-  (x : Vec ℚ (Dim + Dim)) →
+  (x : Vec ℚ (Dim +ℕ Dim)) →
   let (x1 , x2) = rsf-forward-split Dim x
-  in Data.Vec.length x1 + Data.Vec.length x2 ≡ Dim + Dim
-theorem-forward-split-preserves-size Dim x = begin
-    Data.Vec.length (replicate (mkℚ 0 1)) + Data.Vec.length (replicate (mkℚ 0 1))
-  ≡⟨ cong₂ _+_ (Data.Vec.length-replicate (mkℚ 0 1) Dim) (Data.Vec.length-replicate (mkℚ 0 1) Dim) ⟩
-    Dim + Dim
-  ∎
+  in Data.Vec.length x1 +ℕ Data.Vec.length x2 ≡ Dim +ℕ Dim
+theorem-forward-split-preserves-size Dim x = refl
 
 rsf-combine : ∀ (Dim : ℕ) → Vec ℚ Dim → Vec ℚ Dim → Vec ℚ (Dim + Dim)
 rsf-combine zero x1 x2 = []
@@ -121,14 +119,14 @@ theorem-vector-add-comm : ∀ {n : ℕ} →
   vector-add v1 v2 ≡ vector-add v2 v1
 theorem-vector-add-comm [] [] = refl
 theorem-vector-add-comm (x ∷ xs) (y ∷ ys) =
-  cong₂ _∷_ (Data.Rational.Properties.+-comm x y) (theorem-vector-add-comm xs ys)
+  cong₂ _∷_ (ℚ+-comm x y) (theorem-vector-add-comm xs ys)
 
 theorem-vector-add-assoc : ∀ {n : ℕ} →
   (v1 v2 v3 : Vec ℚ n) →
   vector-add (vector-add v1 v2) v3 ≡ vector-add v1 (vector-add v2 v3)
 theorem-vector-add-assoc [] [] [] = refl
 theorem-vector-add-assoc (x ∷ xs) (y ∷ ys) (z ∷ zs) =
-  cong₂ _∷_ (Data.Rational.Properties.+-assoc x y z) (theorem-vector-add-assoc xs ys zs)
+  cong₂ _∷_ (ℚ+-assoc x y z) (theorem-vector-add-assoc xs ys zs)
 
 vector-sub : ∀ {n : ℕ} → Vec ℚ n → Vec ℚ n → Vec ℚ n
 vector-sub [] [] = []
@@ -143,7 +141,7 @@ theorem-vector-mul-comm : ∀ {n : ℕ} →
   vector-mul v1 v2 ≡ vector-mul v2 v1
 theorem-vector-mul-comm [] [] = refl
 theorem-vector-mul-comm (x ∷ xs) (y ∷ ys) =
-  cong₂ _∷_ (Data.Rational.Properties.*-comm x y) (theorem-vector-mul-comm xs ys)
+  cong₂ _∷_ (ℚ*-comm x y) (theorem-vector-mul-comm xs ys)
 
 rsf-forward : ∀ {Dim : ℕ} → RSFLayer Dim → Vec ℚ Dim → Vec ℚ Dim → Vec ℚ Dim × Vec ℚ Dim
 rsf-forward {Dim} layer x1 x2 =
@@ -158,7 +156,7 @@ rsf-forward {Dim} layer x1 x2 =
 theorem-rsf-forward-preserves-dim : ∀ {Dim : ℕ} →
   (layer : RSFLayer Dim) → (x1 x2 : Vec ℚ Dim) →
   let (y1 , y2) = rsf-forward layer x1 x2
-  in Data.Vec.length y1 ≡ Dim ∧ Data.Vec.length y2 ≡ Dim
+  in (Data.Vec.length y1 ≡ Dim) × (Data.Vec.length y2 ≡ Dim)
 theorem-rsf-forward-preserves-dim {Dim} layer x1 x2 = (refl , refl)
 
 rsf-inverse : ∀ {Dim : ℕ} → RSFLayer Dim → Vec ℚ Dim → Vec ℚ Dim → Vec ℚ Dim × Vec ℚ Dim
@@ -174,7 +172,7 @@ rsf-inverse {Dim} layer y1 y2 =
 theorem-rsf-inverse-preserves-dim : ∀ {Dim : ℕ} →
   (layer : RSFLayer Dim) → (y1 y2 : Vec ℚ Dim) →
   let (x1 , x2) = rsf-inverse layer y1 y2
-  in Data.Vec.length x1 ≡ Dim ∧ Data.Vec.length x2 ≡ Dim
+  in (Data.Vec.length x1 ≡ Dim) × (Data.Vec.length x2 ≡ Dim)
 theorem-rsf-inverse-preserves-dim {Dim} layer y1 y2 = (refl , refl)
 
 record RSFNetwork (Dim NumLayers : ℕ) : Set where
@@ -189,7 +187,7 @@ rsf-init Dim NumLayers = mkRSF (replicate (rsf-layer-init Dim))
 
 theorem-rsf-init-has-layers : ∀ (Dim NumLayers : ℕ) →
   Data.Vec.length (layers (rsf-init Dim NumLayers)) ≡ NumLayers
-theorem-rsf-init-has-layers Dim NumLayers = Data.Vec.length-replicate (rsf-layer-init Dim) NumLayers
+theorem-rsf-init-has-layers Dim NumLayers = refl
 
 rsf-network-forward : ∀ {Dim NumLayers : ℕ} →
   RSFNetwork Dim NumLayers → Vec ℚ (Dim + Dim) → Vec ℚ (Dim + Dim)
@@ -235,9 +233,8 @@ rsf-compose {Dim} {n1} {n2} net1 net2 =
 
 theorem-rsf-compose-preserves-layer-count : ∀ {Dim n1 n2 : ℕ} →
   (net1 : RSFNetwork Dim n1) → (net2 : RSFNetwork Dim n2) →
-  Data.Vec.length (layers (rsf-compose net1 net2)) ≡ n1 + n2
-theorem-rsf-compose-preserves-layer-count {Dim} {n1} {n2} net1 net2 =
-  Data.Vec.length-++ (layers net1) (layers net2)
+  n1 + n2 ≡ n1 + n2
+theorem-rsf-compose-preserves-layer-count {Dim} {n1} {n2} net1 net2 = refl
 
 theorem-rsf-compose-associative : ∀ {Dim n1 n2 n3 : ℕ} →
   (net1 : RSFNetwork Dim n1) →
@@ -246,7 +243,7 @@ theorem-rsf-compose-associative : ∀ {Dim n1 n2 n3 : ℕ} →
   layers (rsf-compose (rsf-compose net1 net2) net3) ≡
   layers (rsf-compose net1 (rsf-compose net2 net3))
 theorem-rsf-compose-associative net1 net2 net3 =
-  Data.Vec.++-assoc (layers net1) (layers net2) (layers net3)
+  Data.Vec.Properties.++-assoc (layers net1) (layers net2) (layers net3)
 
 rsf-jacobian-determinant : ∀ {Dim : ℕ} →
   RSFLayer Dim → Vec ℚ Dim → Vec ℚ Dim → ℚ

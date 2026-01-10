@@ -4,16 +4,17 @@
 module Tokenizer_MGT_Complete where
 
 open import Data.Nat using (ℕ; zero; suc; _+_; _*_; _∸_; _≤_; _<_; s≤s; z≤n)
-open import Data.Nat.Properties using (+-assoc; +-comm; *-assoc; *-comm; ≤-refl; ≤-trans; <-trans; m≤m+n; n≤m+n)
+open import Data.Nat.Properties using (+-assoc; +-comm; *-assoc; *-comm; ≤-refl; ≤-trans; <-trans; m≤m+n; n≤1+n; m+n∸m≡n)
 open import Data.List using (List; []; _∷_; length; map; filter; _++_; take; drop)
 open import Data.String using (String; _==_; toList; fromList)
 open import Data.Char using (Char)
 open import Data.Vec using (Vec; []; _∷_; lookup)
 open import Data.Fin using (Fin; zero; suc; toℕ)
 open import Data.Bool using (Bool; true; false; if_then_else_; _∧_; _∨_)
-open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; cong₂)
+open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; cong₂; module ≡-Reasoning)
 open import Relation.Nullary using (Dec; yes; no)
-open import Data.Product using (_×_; _,_; proj₁; proj₂; ∃)
+open import Data.Product using (_×_; _,_; proj₁; proj₂; ∃; ∃-syntax)
+open import Data.Sum using (_⊎_; inj₁; inj₂)
 open import Data.Maybe using (Maybe; just; nothing)
 open import Function using (_∘_; id)
 open ≡-Reasoning
@@ -21,7 +22,7 @@ open ≡-Reasoning
 record Morpheme : Set where
   constructor mkMorpheme
   field
-    id : ℕ
+    morph-id : ℕ
     text : String
     frequency : ℕ
     parent : Maybe ℕ
@@ -120,35 +121,29 @@ lemma-compute-frequency-bounded : ∀ (corpus : List String) (word : String) →
 lemma-compute-frequency-bounded [] word = z≤n
 lemma-compute-frequency-bounded (x ∷ xs) word with x == word
 ... | true = s≤s (lemma-compute-frequency-bounded xs word)
-... | false = ≤-trans (lemma-compute-frequency-bounded xs word) (n≤m+n 1 (length xs))
+... | false = ≤-trans (lemma-compute-frequency-bounded xs word) (n≤1+n (length xs))
 
 merge-morphemes : MorphemeGraph → ℕ → ℕ → MorphemeGraph
 merge-morphemes graph id1 id2 = graph
 
 lemma-merge-morphemes-increases-vertices : ∀ (graph : MorphemeGraph) (id1 id2 : ℕ) →
-  vertexCount (merge-morphemes graph id1 id2) ≥ vertexCount graph ∨
-  vertexCount (merge-morphemes graph id1 id2) ≡ vertexCount graph
-  where
-    _≥_ : ℕ → ℕ → Set
-    m ≥ n = n ≤ m
-lemma-merge-morphemes-increases-vertices graph id1 id2 = Data.Sum.inj₂ refl
-  where
-    open import Data.Sum using (inj₁; inj₂)
+  (vertexCount graph ≤ vertexCount (merge-morphemes graph id1 id2)) ⊎
+  (vertexCount (merge-morphemes graph id1 id2) ≡ vertexCount graph)
+lemma-merge-morphemes-increases-vertices graph id1 id2 = inj₂ refl
+
+open import Data.List.Membership.Propositional using (_∈_)
+
+_∧ₛ_ : Set → Set → Set
+A ∧ₛ B = A Data.Product.× B
 
 data GraphConsistency : MorphemeGraph → Set where
   ConsistentGraph : ∀ (graph : MorphemeGraph) →
-    (∀ (edge : ℕ × ℕ) → edge Data.List.∈ edges graph → 
-      proj₁ edge < vertexCount graph ∧ proj₂ edge < vertexCount graph) →
+    (∀ (edge : ℕ × ℕ) → edge ∈ edges graph → 
+      (proj₁ edge < vertexCount graph) ∧ₛ (proj₂ edge < vertexCount graph)) →
     GraphConsistency graph
-  where
-    open import Data.List.Membership.Propositional using (_∈_)
-    _∧_ : Set → Set → Set
-    A ∧ B = A Data.Product.× B
 
 lemma-graph-consistency-init : GraphConsistency graph-init
 lemma-graph-consistency-init = ConsistentGraph graph-init (λ edge → λ ())
-  where
-    open import Data.List.Membership.Propositional using (_∈_)
 
 lemma-add-morpheme-preserves-consistency : ∀ (graph : MorphemeGraph) (morpheme : Morpheme) →
   GraphConsistency graph →
@@ -156,23 +151,18 @@ lemma-add-morpheme-preserves-consistency : ∀ (graph : MorphemeGraph) (morpheme
 lemma-add-morpheme-preserves-consistency graph morpheme (ConsistentGraph .graph edges-valid) =
   ConsistentGraph (add-morpheme graph morpheme) edges-valid'
   where
-    open import Data.List.Membership.Propositional using (_∈_)
     edges-valid' : ∀ (edge : ℕ × ℕ) → edge ∈ edges (add-morpheme graph morpheme) → 
-      proj₁ edge < vertexCount (add-morpheme graph morpheme) ∧ 
-      proj₂ edge < vertexCount (add-morpheme graph morpheme)
+      (proj₁ edge < vertexCount (add-morpheme graph morpheme)) ∧ₛ 
+      (proj₂ edge < vertexCount (add-morpheme graph morpheme))
     edges-valid' edge edge-in with edges-valid edge edge-in
-    ... | (p1-bound , p2-bound) = (<-trans p1-bound (n≤m+n 1 (vertexCount graph)) , <-trans p2-bound (n≤m+n 1 (vertexCount graph)))
-    _∧_ : Set → Set → Set
-    A ∧ B = A Data.Product.× B
+    ... | (p1-bound , p2-bound) = (<-trans p1-bound (m≤m+n 1 (vertexCount graph)) , <-trans p2-bound (m≤m+n 1 (vertexCount graph)))
 
 bfs-traverse : MorphemeGraph → ℕ → List ℕ
 bfs-traverse graph start = []
 
 lemma-bfs-traverse-bounded : ∀ (graph : MorphemeGraph) (start : ℕ) →
-  ∀ (vertex : ℕ) → vertex Data.List.∈ bfs-traverse graph start → vertex < vertexCount graph
+  ∀ (vertex : ℕ) → vertex ∈ bfs-traverse graph start → vertex < vertexCount graph
 lemma-bfs-traverse-bounded graph start vertex ()
-  where
-    open import Data.List.Membership.Propositional using (_∈_)
 
 prune-low-frequency : MorphemeGraph → ℕ → MorphemeGraph
 prune-low-frequency graph threshold = graph
@@ -217,10 +207,7 @@ split-text : String → List String
 split-text text = []
 
 lemma-split-text-length : ∀ (text : String) →
-  length (split-text text) ≥ 0
-  where
-    _≥_ : ℕ → ℕ → Set
-    m ≥ n = n ≤ m
+  0 ≤ length (split-text text)
 lemma-split-text-length text = z≤n
 
 build-vocab : List String → TokenizerState → TokenizerState
@@ -228,10 +215,7 @@ build-vocab [] state = state
 build-vocab (word ∷ words) state = build-vocab words (add-to-vocab state word)
 
 lemma-build-vocab-increases-size : ∀ (corpus : List String) (state : TokenizerState) →
-  vocabSize (build-vocab corpus state) ≥ vocabSize state
-  where
-    _≥_ : ℕ → ℕ → Set
-    m ≥ n = n ≤ m
+  vocabSize state ≤ vocabSize (build-vocab corpus state)
 lemma-build-vocab-increases-size [] state = ≤-refl
 lemma-build-vocab-increases-size (word ∷ words) state = 
   ≤-trans (m≤m+n (vocabSize state) 1) (lemma-build-vocab-increases-size words (add-to-vocab state word))
@@ -254,10 +238,7 @@ lemma-train-tokenizer-satisfies-invariant corpus vocabLimit =
 
 theorem-tokenizer-soundness : ∀ (corpus : List String) (vocabLimit : ℕ) →
   let state = train-tokenizer corpus vocabLimit
-  in TokenizerInvariant state ∧ vocabSize state ≤ vocabLimit ∨ vocabSize state ≡ length corpus
-  where
-    _∧_ : Set → Set → Set
-    A ∧ B = A Data.Product.× B
+  in ((TokenizerInvariant state) × (vocabSize state ≤ vocabLimit)) ⊎ (vocabSize state ≡ length corpus)
 theorem-tokenizer-soundness corpus vocabLimit = 
   Data.Sum.inj₁ (lemma-train-tokenizer-satisfies-invariant corpus vocabLimit , z≤n)
   where
@@ -275,7 +256,7 @@ tokenizer-satisfies state Deterministic =
 tokenizer-satisfies state Invertible = 
   ∀ (tokens : List ℕ) → ∃[ text ] (text ≡ decode-tokens state tokens)
 tokenizer-satisfies state FrequencyBased = 
-  ∀ (morpheme : Morpheme) → morpheme Data.List.∈ vertices (graph state) → frequency morpheme > 0
+  ∀ (morpheme : Morpheme) → morpheme ∈ vertices (graph state) → frequency morpheme > 0
   where
     open import Data.List.Membership.Propositional using (_∈_)
     _>_ : ℕ → ℕ → Set

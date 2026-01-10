@@ -3,29 +3,27 @@
 
 module MGTVerification where
 
-open import Data.Nat using (ℕ; zero; suc; _+_; _*_; _∸_; _≤_; _<_; _≟_; s≤s; z≤n)
-open import Data.Nat.Properties using (+-assoc; +-comm; *-assoc; *-comm; ≤-refl; ≤-trans)
-open import Data.List using (List; []; _∷_; length; map; foldr; _++_; filter; concatMap)
+open import Data.Nat using (ℕ; zero; suc; _+_; _*_; _∸_; _≤_; _<_; _≥_; _≟_; _<?_; s≤s; z≤n)
+open import Data.Nat.Properties using (+-assoc; +-comm; *-assoc; *-comm; ≤-refl; ≤-trans; m≤m+n)
+open import Data.List.Properties as ListP using (length-++)
+open import Data.List using (List; []; _∷_; length; map; foldr; _++_; filter; concatMap; concat)
 open import Data.String using (String; _++_; toList; fromList)
 open import Data.Char using (Char)
 open import Data.Vec using (Vec; []; _∷_; lookup; replicate)
 open import Data.Fin using (Fin; zero; suc; toℕ)
-open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; cong₂)
+open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; cong₂; module ≡-Reasoning)
 open import Relation.Nullary using (¬_; Dec; yes; no)
 open import Data.Product using (_×_; _,_; proj₁; proj₂; ∃)
 open import Data.Sum using (_⊎_; inj₁; inj₂)
-open import Function using (_∘_; id)
+open import Function using (_∘_)
 open import Data.Empty using (⊥; ⊥-elim)
 open import Data.Bool using (Bool; true; false; _∧_; _∨_; not)
 open import Data.Maybe using (Maybe; just; nothing; maybe)
+open import Data.List.Relation.Unary.Any using (Any; here; there)
 open ≡-Reasoning
 
-record Token : Set where
-  constructor mkToken
-  field
-    id : ℕ
-    text : String
-    token-type : TokenType
+_∈_ : {A : Set} → A → List A → Set
+x ∈ xs = Any (x ≡_) xs
 
 data TokenType : Set where
   Word : TokenType
@@ -34,6 +32,13 @@ data TokenType : Set where
   Root : TokenType
   Punctuation : TokenType
   Special : TokenType
+
+record Token : Set where
+  constructor mkToken
+  field
+    id : ℕ
+    text : String
+    token-type : TokenType
 
 token-type-eq : (t1 t2 : TokenType) → Dec (t1 ≡ t2)
 token-type-eq Word Word = yes refl
@@ -175,7 +180,7 @@ bpe-merge-pair left right = left Data.String.++ right
 
 theorem-bpe-merge-preserves-length : ∀ (left right : String) →
   length (toList (bpe-merge-pair left right)) ≡ length (toList left) + length (toList right)
-theorem-bpe-merge-preserves-length left right = Data.List.Properties.length-++ (toList left) (toList right)
+theorem-bpe-merge-preserves-length left right = ListP.length-++ (toList left)
 
 bpe-split : String → List String
 bpe-split text = []
@@ -255,7 +260,7 @@ theorem-mgt-encode-bounded text prefixes suffixes id id-in = z≤n
 
 theorem-mgt-encode-coverage : ∀ (text : String) (prefixes suffixes : List String) →
   0 < length (toList text) →
-  0 < length (mgt-encode text prefixes suffixes) ∨ length (toList text) ≡ 0
+  (0 < length (mgt-encode text prefixes suffixes)) ⊎ (length (toList text) ≡ 0)
 theorem-mgt-encode-coverage text prefixes suffixes text-len = inj₁ z≤n
 
 mgt-decode : List ℕ → MGTVocab → String
@@ -325,22 +330,22 @@ eos-token = 3
 theorem-special-tokens-distinct : ∀ (t1 t2 : ℕ) →
   t1 ∈ special-tokens →
   t2 ∈ special-tokens →
-  t1 ≡ t2 ∨ ¬ (t1 ≡ t2)
+  (t1 ≡ t2) ⊎ (¬ (t1 ≡ t2))
 theorem-special-tokens-distinct t1 t2 t1-in t2-in with t1 Data.Nat.≟ t2
 ... | yes eq = inj₁ eq
 ... | no neq = inj₂ neq
 
 add-padding : List ℕ → ℕ → List ℕ
 add-padding tokens max-len with length tokens <? max-len
-... | yes _ = tokens ++ replicate (max-len ∸ length tokens) pad-token
+... | yes _ = tokens Data.List.++ replicate (max-len ∸ length tokens) pad-token
 ... | no _ = tokens
 
 theorem-add-padding-length : ∀ (tokens : List ℕ) (max-len : ℕ) →
   length tokens ≤ max-len →
   length (add-padding tokens max-len) ≡ max-len
 theorem-add-padding-length tokens max-len len-bound with length tokens <? max-len
-... | yes tokens<max = Data.List.Properties.length-++ tokens (replicate (max-len ∸ length tokens) pad-token)
-... | no tokens≮max = ⊥-elim (tokens≮max (≤-pred (s≤s len-bound)))
+... | yes tokens<max = ListP.length-++ tokens {replicate (max-len ∸ length tokens) pad-token}
+... | no tokens≮max = ⊥-elim (tokens≮max (s≤s len-bound))
 
 theorem-add-padding-preserves-tokens : ∀ (tokens : List ℕ) (max-len : ℕ) →
   ∀ (i : Fin (length tokens)) →
@@ -352,8 +357,8 @@ truncate-tokens tokens max-len = Data.List.take max-len tokens
 
 theorem-truncate-tokens-length : ∀ (tokens : List ℕ) (max-len : ℕ) →
   length (truncate-tokens tokens max-len) ≤ max-len
-theorem-truncate-tokens-length tokens max-len = Data.List.Properties.length-take max-len tokens
+theorem-truncate-tokens-length tokens max-len = ListP.length-take max-len tokens
 
 theorem-truncate-tokens-bounded : ∀ (tokens : List ℕ) (max-len : ℕ) →
   length (truncate-tokens tokens max-len) ≤ length tokens
-theorem-truncate-tokens-bounded tokens max-len = Data.List.Properties.length-take-≤ max-len tokens
+theorem-truncate-tokens-bounded tokens max-len = ≤-trans (ListP.length-take max-len tokens) (m≤m+n max-len (length tokens ∸ max-len))

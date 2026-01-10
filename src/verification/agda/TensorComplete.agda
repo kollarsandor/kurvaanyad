@@ -4,10 +4,10 @@
 module TensorComplete where
 
 open import Data.Nat using (ℕ; zero; suc; _+_; _*_; _∸_; _≤_; _<_; _≟_; s≤s; z≤n; _≤?_)
-open import Data.Nat.Properties using (+-assoc; +-comm; *-assoc; *-comm; ≤-refl; ≤-trans; <-trans; n≤1+n; ≤-pred; +-mono-≤; *-mono-≤; m≤m+n; m≤n+m; ≤-step)
+open import Data.Nat.Properties as ℕP using (+-assoc; +-comm; ≤-refl; ≤-trans; <-trans; n≤1+n; ≤-pred; +-mono-≤; *-mono-≤; m≤m+n; m≤n+m; ≤-step) renaming (*-assoc to ℕ*-assoc; *-comm to ℕ*-comm)
 open import Data.List using (List; []; _∷_; length; map; foldr; foldl; product; sum; all; any; filter; _++_; concat; replicate; take; drop; reverse; zip; zipWith)
 open import Data.List.Properties using (length-map; length-++; map-compose; map-id; foldr-fusion; ++-assoc; length-replicate; reverse-involutive)
-open import Data.Vec using (Vec; []; _∷_; lookup; zipWith; replicate; head; tail; _++_; toList; fromList; map; foldr; zip; splitAt; take; drop)
+open import Data.Vec using (Vec; []; _∷_; lookup; zipWith; replicate; head; tail; toList; fromList; map; foldr; zip; splitAt; take; drop) renaming (_++_ to _++ᵛ_)
 open import Data.Vec.Properties using (lookup-replicate; map-replicate; zipWith-comm; zipWith-assoc; lookup-zipWith; map-∘; lookup-map)
 open import Data.Fin using (Fin; zero; suc; toℕ; fromℕ<; inject₁; raise; _≟_)
 open import Data.Fin.Properties using (toℕ<n; toℕ-fromℕ<; fromℕ<-toℕ; toℕ-inject₁)
@@ -22,9 +22,12 @@ open import Level using (Level; _⊔_)
 open import Data.Bool using (Bool; true; false; _∧_; _∨_; not; if_then_else_)
 open import Data.Bool.Properties using (∧-comm; ∨-comm; not-involutive; ∧-assoc; ∨-assoc)
 open import Data.Integer as ℤ using (ℤ; +_; -_; _⊖_)
-open import Data.Rational as ℚ using (ℚ; mkℚ; _+_; _*_; _-_; _÷_; 0ℚ; 1ℚ; -_; _≤_; _<_)
-open import Data.Rational.Properties using (+-comm; +-assoc; *-comm; *-assoc; +-identity; *-identity; +-inverse; *-distribʳ-+; ≤-refl; ≤-trans)
+open import Data.Rational as ℚ using (ℚ; mkℚ; _/_; 0ℚ; 1ℚ) renaming (_+_ to _+ℚ_; _*_ to _*ℚ_; _-_ to _-ℚ_; -_ to ℚ-_; _≤_ to _≤ℚ_; _<_ to _<ℚ_)
+open import Data.Rational.Properties as ℚP using () renaming (+-comm to ℚ+-comm; +-assoc to ℚ+-assoc; *-comm to ℚ*-comm; *-assoc to ℚ*-assoc; +-identity to ℚ+-identity; *-identity to ℚ*-identity; +-inverse to ℚ+-inverse; *-distribʳ-+ to ℚ*-distribʳ-+; ≤-refl to ℚ≤-refl; ≤-trans to ℚ≤-trans)
 open ≡-Reasoning
+
+2ℚ : ℚ
+2ℚ = + 2 / 1
 
 data DType : Set where
   F32 : DType
@@ -136,19 +139,23 @@ ownership-eq-dec VIEW VIEW = yes refl
 
 shape-size : List ℕ → ℕ
 shape-size [] = 1
-shape-size (d ∷ ds) = d * shape-size ds
+shape-size (d ∷ ds) = d Data.Nat.* shape-size ds
 
-lemma-shape-size-positive : ∀ (shape : List ℕ) → 1 ≤ shape-size shape
-lemma-shape-size-positive [] = s≤s z≤n
-lemma-shape-size-positive (zero ∷ ds) = z≤n
-lemma-shape-size-positive (suc d ∷ ds) = s≤s z≤n
+lemma-shape-size-nonneg : ∀ (shape : List ℕ) → 0 Data.Nat.≤ shape-size shape
+lemma-shape-size-nonneg shape = z≤n
 
-lemma-shape-size-product : ∀ (s1 s2 : List ℕ) → shape-size (s1 ++ s2) ≡ shape-size s1 * shape-size s2
+lemma-shape-size-positive-nonempty : ∀ (d : ℕ) (ds : List ℕ) → d Data.Nat.≥ 1 → 1 Data.Nat.≤ shape-size (d ∷ ds)
+lemma-shape-size-positive-nonempty (suc d) ds _ = s≤s z≤n
+
+lemma-shape-size-empty : shape-size [] ≡ 1
+lemma-shape-size-empty = refl
+
+lemma-shape-size-product : ∀ (s1 s2 : List ℕ) → shape-size (s1 ++ s2) ≡ shape-size s1 Data.Nat.* shape-size s2
 lemma-shape-size-product [] s2 = refl
 lemma-shape-size-product (d ∷ ds) s2 = begin
-  d * shape-size (ds ++ s2) ≡⟨ cong (d *_) (lemma-shape-size-product ds s2) ⟩
-  d * (shape-size ds * shape-size s2) ≡⟨ sym (*-assoc d (shape-size ds) (shape-size s2)) ⟩
-  (d * shape-size ds) * shape-size s2 ∎
+  d Data.Nat.* shape-size (ds ++ s2) ≡⟨ cong (λ v → d Data.Nat.* v) (lemma-shape-size-product ds s2) ⟩
+  d Data.Nat.* (shape-size ds Data.Nat.* shape-size s2) ≡⟨ sym (ℕ*-assoc d (shape-size ds) (shape-size s2)) ⟩
+  (d Data.Nat.* shape-size ds) Data.Nat.* shape-size s2 ∎
 
 record Tensor (Shape : List ℕ) (dtype : DType) : Set where
   constructor mkTensor
@@ -169,7 +176,7 @@ shape-consistency {Shape} {dtype} t = refl
 memory-bounds : ∀ {Shape : List ℕ} {dtype : DType} →
   (t : Tensor Shape dtype) →
   (i : Fin (shape-size Shape)) →
-  toℕ i < shape-size Shape
+  toℕ i Data.Nat.< shape-size Shape
 memory-bounds {Shape} t i = toℕ<n i
 
 refcount-nonzero : ∀ {Shape : List ℕ} {dtype : DType} →
@@ -258,7 +265,7 @@ theorem-tensor-add-comm : ∀ {Shape : List ℕ} {dtype : DType} →
   data-vec (tensor-add t1 t2) ≡ data-vec (tensor-add t2 t1)
 theorem-tensor-add-comm {Shape} {dtype} t1 t2 = begin
   Data.Vec.zipWith (ℚ._+_) (data-vec t1) (data-vec t2)
-    ≡⟨ zipWith-comm (ℚ._+_) +-comm (data-vec t1) (data-vec t2) ⟩
+    ≡⟨ zipWith-comm (ℚ._+_) ℚ+-comm (data-vec t1) (data-vec t2) ⟩
   Data.Vec.zipWith (ℚ._+_) (data-vec t2) (data-vec t1) ∎
 
 theorem-tensor-add-assoc : ∀ {Shape : List ℕ} {dtype : DType} →
@@ -267,7 +274,7 @@ theorem-tensor-add-assoc : ∀ {Shape : List ℕ} {dtype : DType} →
   data-vec (tensor-add t1 (tensor-add t2 t3))
 theorem-tensor-add-assoc {Shape} {dtype} t1 t2 t3 = begin
   Data.Vec.zipWith (ℚ._+_) (Data.Vec.zipWith (ℚ._+_) (data-vec t1) (data-vec t2)) (data-vec t3)
-    ≡⟨ zipWith-assoc (ℚ._+_) +-assoc (data-vec t1) (data-vec t2) (data-vec t3) ⟩
+    ≡⟨ zipWith-assoc (ℚ._+_) ℚ+-assoc (data-vec t1) (data-vec t2) (data-vec t3) ⟩
   Data.Vec.zipWith (ℚ._+_) (data-vec t1) (Data.Vec.zipWith (ℚ._+_) (data-vec t2) (data-vec t3)) ∎
 
 theorem-tensor-add-zero-left : ∀ {Shape : List ℕ} {dtype : DType} →
@@ -277,7 +284,7 @@ theorem-tensor-add-zero-left {Shape} {dtype} t = begin
   Data.Vec.zipWith (ℚ._+_) (data-vec (tensor-zero Shape dtype)) (data-vec t)
     ≡⟨ cong (λ v → Data.Vec.zipWith (ℚ._+_) v (data-vec t)) refl ⟩
   Data.Vec.zipWith (ℚ._+_) (Data.Vec.replicate 0ℚ) (data-vec t)
-    ≡⟨ zipWith-replicate-left (ℚ._+_) 0ℚ (data-vec t) (proj₁ +-identity) ⟩
+    ≡⟨ zipWith-replicate-left (ℚ._+_) 0ℚ (data-vec t) (proj₁ ℚ+-identity) ⟩
   data-vec t ∎
   where
     zipWith-replicate-left : ∀ {n} (f : ℚ → ℚ → ℚ) (z : ℚ) (v : Vec ℚ n) →
@@ -306,14 +313,14 @@ theorem-tensor-mul-comm : ∀ {Shape : List ℕ} {dtype : DType} →
   (t1 t2 : Tensor Shape dtype) →
   data-vec (tensor-mul t1 t2) ≡ data-vec (tensor-mul t2 t1)
 theorem-tensor-mul-comm {Shape} {dtype} t1 t2 = 
-  zipWith-comm (ℚ._*_) *-comm (data-vec t1) (data-vec t2)
+  zipWith-comm (ℚ._*_) ℚ*-comm (data-vec t1) (data-vec t2)
 
 theorem-tensor-mul-assoc : ∀ {Shape : List ℕ} {dtype : DType} →
   (t1 t2 t3 : Tensor Shape dtype) →
   data-vec (tensor-mul (tensor-mul t1 t2) t3) ≡
   data-vec (tensor-mul t1 (tensor-mul t2 t3))
 theorem-tensor-mul-assoc {Shape} {dtype} t1 t2 t3 = 
-  zipWith-assoc (ℚ._*_) *-assoc (data-vec t1) (data-vec t2) (data-vec t3)
+  zipWith-assoc (ℚ._*_) ℚ*-assoc (data-vec t1) (data-vec t2) (data-vec t3)
 
 tensor-scalar-mul : ∀ {Shape : List ℕ} {dtype : DType} →
   ℚ →
@@ -328,7 +335,7 @@ theorem-tensor-scalar-mul-distributive : ∀ {Shape : List ℕ} {dtype : DType} 
   data-vec (tensor-add (tensor-scalar-mul s t1) (tensor-scalar-mul s t2))
 theorem-tensor-scalar-mul-distributive {Shape} {dtype} s t1 t2 = begin
   Data.Vec.map (λ x → s ℚ.* x) (Data.Vec.zipWith (ℚ._+_) (data-vec t1) (data-vec t2))
-    ≡⟨ map-zipWith-distributive (λ x → s ℚ.* x) (ℚ._+_) (λ x y → *-distribʳ-+ s x y) (data-vec t1) (data-vec t2) ⟩
+    ≡⟨ map-zipWith-distributive (λ x → s ℚ.* x) (ℚ._+_) (λ x y → ℚP.*-distribˡ-+ s x y) (data-vec t1) (data-vec t2) ⟩
   Data.Vec.zipWith (ℚ._+_) (Data.Vec.map (λ x → s ℚ.* x) (data-vec t1)) (Data.Vec.map (λ x → s ℚ.* x) (data-vec t2)) ∎
   where
     map-zipWith-distributive : ∀ {n} (f : ℚ → ℚ) (g : ℚ → ℚ → ℚ) →
@@ -346,7 +353,7 @@ tensor-sum = tensor-fold (ℚ._+_) 0ℚ
 
 theorem-tensor-sum-zero : ∀ (Shape : List ℕ) (dtype : DType) →
   tensor-sum (tensor-zero Shape dtype) ≡ 0ℚ
-theorem-tensor-sum-zero Shape dtype = foldr-replicate (ℚ._+_) 0ℚ 0ℚ (shape-size Shape) (proj₁ +-identity)
+theorem-tensor-sum-zero Shape dtype = foldr-replicate (ℚ._+_) 0ℚ 0ℚ (shape-size Shape) (proj₁ ℚ+-identity)
   where
     foldr-replicate : ∀ {n} (f : ℚ → ℚ → ℚ) (z x : ℚ) →
       (∀ y → f z y ≡ y) →
@@ -357,7 +364,7 @@ theorem-tensor-sum-zero Shape dtype = foldr-replicate (ℚ._+_) 0ℚ 0ℚ (shape
 theorem-tensor-sum-add : ∀ {Shape : List ℕ} {dtype : DType} →
   (t1 t2 : Tensor Shape dtype) →
   tensor-sum (tensor-add t1 t2) ≡ (tensor-sum t1) ℚ.+ (tensor-sum t2)
-theorem-tensor-sum-add {Shape} {dtype} t1 t2 = foldr-zipWith-distributive (ℚ._+_) 0ℚ +-assoc +-comm (proj₁ +-identity) (data-vec t1) (data-vec t2)
+theorem-tensor-sum-add {Shape} {dtype} t1 t2 = foldr-zipWith-distributive (ℚ._+_) 0ℚ ℚ+-assoc ℚ+-comm (proj₁ ℚ+-identity) (data-vec t1) (data-vec t2)
   where
     foldr-zipWith-distributive : ∀ {n} (f : ℚ → ℚ → ℚ) (z : ℚ) →
       (∀ x y w → f x (f y w) ≡ f y (f x w)) →
@@ -478,7 +485,7 @@ theorem-dot-product-comm : ∀ {n : ℕ} {dtype : DType} →
 theorem-dot-product-comm {zero} {dtype} t1 t2 = refl
 theorem-dot-product-comm {suc n} {dtype} t1 t2 = begin
   tensor-dot-product t1 t2
-    ≡⟨ foldr-zipWith-comm (ℚ._*_) (ℚ._+_) *-comm +-comm (data-vec t1) (data-vec t2) ⟩
+    ≡⟨ foldr-zipWith-comm (ℚ._*_) (ℚ._+_) ℚ*-comm ℚ+-comm (data-vec t1) (data-vec t2) ⟩
   tensor-dot-product t2 t1 ∎
   where
     foldr-zipWith-comm : ∀ {m} (f g : ℚ → ℚ → ℚ) →
@@ -521,42 +528,42 @@ tensor-sigmoid : ∀ {Shape : List ℕ} {dtype : DType} →
   Tensor Shape dtype
 tensor-sigmoid t = tensor-map sigmoid-fn t
   where
+    exp-approx : ℚ → ℚ
+    exp-approx y = 1ℚ ℚ.+ y ℚ.+ ((y ℚ.* y) ℚ./ 2ℚ)
     sigmoid-fn : ℚ → ℚ
     sigmoid-fn x = 1ℚ ℚ./ (1ℚ ℚ.+ exp-approx (ℚ.- x))
-    exp-approx : ℚ → ℚ
-    exp-approx x = 1ℚ ℚ.+ x ℚ.+ ((x ℚ.* x) ℚ./ 2ℚ)
 
 tensor-tanh : ∀ {Shape : List ℕ} {dtype : DType} →
   Tensor Shape dtype →
   Tensor Shape dtype
 tensor-tanh t = tensor-map tanh-fn t
   where
+    exp-approx : ℚ → ℚ
+    exp-approx y = 1ℚ ℚ.+ y ℚ.+ ((y ℚ.* y) ℚ./ 2ℚ)
     tanh-fn : ℚ → ℚ
     tanh-fn x = (exp-approx (2ℚ ℚ.* x) ℚ.- 1ℚ) ℚ./ (exp-approx (2ℚ ℚ.* x) ℚ.+ 1ℚ)
-    exp-approx : ℚ → ℚ
-    exp-approx x = 1ℚ ℚ.+ x ℚ.+ ((x ℚ.* x) ℚ./ 2ℚ)
 
 tensor-gelu : ∀ {Shape : List ℕ} {dtype : DType} →
   Tensor Shape dtype →
   Tensor Shape dtype
 tensor-gelu t = tensor-map gelu-fn t
   where
+    sqrt2 : ℚ
+    sqrt2 = mkℚ (+ 141421) 100000
+    erf-approx : ℚ → ℚ
+    erf-approx y = y
     gelu-fn : ℚ → ℚ
     gelu-fn x = x ℚ.* ((1ℚ ℚ.+ erf-approx (x ℚ./ sqrt2)) ℚ./ 2ℚ)
-    sqrt2 : ℚ
-    sqrt2 = mkℚ 141421 100000
-    erf-approx : ℚ → ℚ
-    erf-approx x = x
 
 tensor-softmax : ∀ {n : ℕ} {dtype : DType} →
   Tensor (n ∷ []) dtype →
   Tensor (n ∷ []) dtype
 tensor-softmax {n} t = mkTensor result (layout t) (device t) (ownership t) (refcount t)
   where
-    exps : Vec ℚ n
-    exps = Data.Vec.map exp-approx (data-vec t)
     exp-approx : ℚ → ℚ
     exp-approx x = 1ℚ ℚ.+ x ℚ.+ ((x ℚ.* x) ℚ./ 2ℚ)
+    exps : Vec ℚ n
+    exps = Data.Vec.map exp-approx (data-vec t)
     sum-exps : ℚ
     sum-exps = Data.Vec.foldr _ (ℚ._+_) 0ℚ exps
     result : Vec ℚ n
@@ -568,15 +575,15 @@ tensor-layer-norm : ∀ {n : ℕ} {dtype : DType} →
   Tensor (n ∷ []) dtype
 tensor-layer-norm {n} eps t = mkTensor normalized (layout t) (device t) (ownership t) (refcount t)
   where
+    nat-to-rat : ℕ → ℚ
+    nat-to-rat zero = 0ℚ
+    nat-to-rat (suc m) = 1ℚ ℚ.+ nat-to-rat m
     mean-val : ℚ
-    mean-val = tensor-sum t ℚ./ fromℕ n
-    fromℕ : ℕ → ℚ
-    fromℕ zero = 0ℚ
-    fromℕ (suc m) = 1ℚ ℚ.+ fromℕ m
+    mean-val = tensor-sum t ℚ./ nat-to-rat n
     centered : Vec ℚ n
     centered = Data.Vec.map (λ x → x ℚ.- mean-val) (data-vec t)
     variance : ℚ
-    variance = Data.Vec.foldr _ (ℚ._+_) 0ℚ (Data.Vec.map (λ x → x ℚ.* x) centered) ℚ./ fromℕ n
+    variance = Data.Vec.foldr _ (ℚ._+_) 0ℚ (Data.Vec.map (λ x → x ℚ.* x) centered) ℚ./ nat-to-rat n
     stddev : ℚ
     stddev = variance ℚ./ 2ℚ
     normalized : Vec ℚ n
@@ -656,7 +663,7 @@ tensor-momentum-sgd : ∀ {Shape : List ℕ} {dtype : DType} →
   Tensor Shape dtype →
   Tensor Shape dtype →
   (Tensor Shape dtype × Tensor Shape dtype)
-tensor-momentum-sgd lr momentum params grads velocity = (params-new , velocity-new)
+tensor-momentum-sgd {Shape} {dtype} lr momentum params grads velocity = (params-new , velocity-new)
   where
     velocity-new : Tensor Shape dtype
     velocity-new = tensor-zipWith (λ v g → momentum ℚ.* v ℚ.+ lr ℚ.* g) velocity grads

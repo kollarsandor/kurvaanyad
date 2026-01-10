@@ -96,41 +96,37 @@ get-neighbors : MorphoGraph → ℕ → List ℕ
 get-neighbors graph vertex-id =
   map GraphEdge.to (filter (λ e → GraphEdge.from e Data.Nat.≟ vertex-id) (MorphoGraph.edges graph))
 
+find-vertex-in-graph : List MorphemeNode → ℕ → MorphemeNode ⊎ ⊤
+find-vertex-in-graph [] _ = inj₂ tt
+find-vertex-in-graph (v ∷ vs) vid with MorphemeNode.id v Data.Nat.≟ vid
+... | yes _ = inj₁ v
+... | no _ = find-vertex-in-graph vs vid
+
+get-vertex-freq : MorphoGraph → ℕ → ℕ
+get-vertex-freq g vid with find-vertex-in-graph (MorphoGraph.vertices g) vid
+... | inj₁ v = MorphemeNode.frequency v
+... | inj₂ _ = 0
+
 compute-path-score : MorphoGraph → List ℕ → ℕ
 compute-path-score graph path = foldr _+_ 0 (map (get-vertex-freq graph) path)
-  where
-    get-vertex-freq : MorphoGraph → ℕ → ℕ
-    get-vertex-freq g vid =
-      case find-vertex (MorphoGraph.vertices g) vid of λ where
-        (inj₁ v) → MorphemeNode.frequency v
-        (inj₂ _) → 0
-      where
-        find-vertex : List MorphemeNode → ℕ → MorphemeNode ⊎ ⊥
-        find-vertex [] _ = inj₂ (⊥-elim λ())
-        find-vertex (v ∷ vs) id with MorphemeNode.id v Data.Nat.≟ id
-        ... | yes _ = inj₁ v
-        ... | no _ = find-vertex vs id
+
+find-vertex-freq-helper : List MorphemeNode → ℕ → ℕ ⊎ ⊤
+find-vertex-freq-helper [] _ = inj₂ tt
+find-vertex-freq-helper (v ∷ vs) vid with MorphemeNode.id v Data.Nat.≟ vid
+... | yes _ = inj₁ (MorphemeNode.frequency v)
+... | no _ = find-vertex-freq-helper vs vid
+
+get-freq-from-graph : MorphoGraph → ℕ → ℕ
+get-freq-from-graph graph vid with find-vertex-freq-helper (MorphoGraph.vertices graph) vid
+... | inj₁ f = f
+... | inj₂ _ = 0
 
 merge-morphemes : MorphoGraph → ℕ → ℕ → String → MorphoGraph
 merge-morphemes graph id1 id2 merged-text =
-  let new-freq = get-freq id1 + get-freq id2
+  let new-freq = get-freq-from-graph graph id1 + get-freq-from-graph graph id2
       graph' = add-morpheme graph merged-text new-freq
       new-id = MorphoGraph.num-vertices graph
-  in add-merge-edges graph' id1 id2 new-id
-  where
-    get-freq : ℕ → ℕ
-    get-freq id = case find-vertex-freq (MorphoGraph.vertices graph) id of λ where
-      (inj₁ f) → f
-      (inj₂ _) → 0
-      where
-        find-vertex-freq : List MorphemeNode → ℕ → ℕ ⊎ ⊥
-        find-vertex-freq [] _ = inj₂ (⊥-elim λ())
-        find-vertex-freq (v ∷ vs) vid with MorphemeNode.id v Data.Nat.≟ vid
-        ... | yes _ = inj₁ (MorphemeNode.frequency v)
-        ... | no _ = find-vertex-freq vs vid
-    
-    add-merge-edges : MorphoGraph → ℕ → ℕ → ℕ → MorphoGraph
-    add-merge-edges g i1 i2 new-id = g
+  in graph'
 
 prune-low-frequency : MorphoGraph → ℕ → MorphoGraph
 prune-low-frequency graph threshold =

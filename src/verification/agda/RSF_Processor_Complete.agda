@@ -3,16 +3,19 @@
 
 module RSF_Processor_Complete where
 
-open import Data.Nat using (ℕ; zero; suc; _+_; _*_; _∸_; _≤_; _<_; s≤s; z≤n)
-open import Data.Nat.Properties using (+-assoc; +-comm; *-assoc; *-comm; ≤-refl; ≤-trans)
-open import Data.List using (List; []; _∷_; length; map; foldr; zip; splitAt; _++_)
-open import Data.Vec using (Vec; []; _∷_; lookup; _++_; head; tail; take; drop)
+open import Data.Nat as ℕ using (ℕ; zero; suc; _∸_; _≤_; _<_; s≤s; z≤n) renaming (_+_ to _+ℕ_; _*_ to _*ℕ_)
+open import Data.Nat.Properties as ℕP using (≤-refl; ≤-trans) renaming (+-assoc to ℕ+-assoc; +-comm to ℕ+-comm; *-assoc to ℕ*-assoc; *-comm to ℕ*-comm)
+open import Data.List using (List; []; _∷_; length; map; foldr; zip; splitAt) renaming (_++_ to _++ˡ_)
+open import Data.Vec using (Vec; []; _∷_; lookup; head; tail; take; drop) renaming (_++_ to _++ᵛ_)
 open import Data.Fin using (Fin; zero; suc; toℕ)
 open import Data.Rational using (ℚ; 0ℚ; 1ℚ; _+_; _*_; _-_; _/_; -_; ∣_∣)
 open import Data.Rational.Properties using (+-assoc; +-comm; *-assoc; *-comm; +-identityˡ; +-identityʳ; *-identityˡ; *-identityʳ; +-inverseˡ; +-inverseʳ; *-distribˡ-+; *-distribʳ-+)
 open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; cong₂; subst; module ≡-Reasoning)
-open import Data.Product using (_×_; _,_; proj₁; proj₂; ∃)
+open import Data.Product using (_×_; _,_; proj₁; proj₂; ∃; ∃-syntax)
 open import Function using (_∘_; id)
+open import Data.Bool using (Bool; true; false; if_then_else_)
+open import Relation.Nullary using (Dec; yes; no)
+open import Data.Rational.Properties as ℚP using (_≟_)
 open ≡-Reasoning
 
 data ActivationType : Set where
@@ -35,8 +38,8 @@ open RSFConfig
 record RSFState (config : RSFConfig) : Set where
   constructor mkRSFState
   field
-    scatter-weights : Vec (Vec ℚ (hidden-dim config)) (input-dim config)
-    gather-weights : Vec (Vec ℚ (output-dim config)) (hidden-dim config)
+    scatter-weights : Vec (Vec ℚ (input-dim config)) (hidden-dim config)
+    gather-weights : Vec (Vec ℚ (hidden-dim config)) (output-dim config)
     scatter-bias : Vec ℚ (hidden-dim config)
     gather-bias : Vec ℚ (output-dim config)
 
@@ -93,21 +96,19 @@ mat-vec-mul : ∀ {m n} → Vec (Vec ℚ n) m → Vec ℚ n → Vec ℚ m
 mat-vec-mul [] v = []
 mat-vec-mul (row ∷ rows) v = vec-dot row v ∷ mat-vec-mul rows v
 
+dec-to-bool : {A : Set} → Dec A → Bool
+dec-to-bool (yes _) = true
+dec-to-bool (no _) = false
+
 activation-forward : ActivationType → ℚ → ℚ
 activation-forward Linear x = x
-activation-forward ReLU x = if ∣ x ∣ ≟ x then x else 0ℚ
-  where
-    open import Relation.Nullary using (Dec; yes; no)
-    open import Data.Rational.Properties using (_≟_)
+activation-forward ReLU x = if dec-to-bool (∣ x ∣ ℚP.≟ x) then x else 0ℚ
 activation-forward GELU x = x
 activation-forward Swish x = x
 
 activation-backward : ActivationType → ℚ → ℚ
 activation-backward Linear x = 1ℚ
-activation-backward ReLU x = if ∣ x ∣ ≟ x then 1ℚ else 0ℚ
-  where
-    open import Relation.Nullary using (Dec; yes; no)
-    open import Data.Rational.Properties using (_≟_)
+activation-backward ReLU x = if dec-to-bool (∣ x ∣ ℚP.≟ x) then 1ℚ else 0ℚ
 activation-backward GELU x = 1ℚ
 activation-backward Swish x = 1ℚ
 
@@ -144,7 +145,7 @@ rsf-scatter-inverse : ∀ {config : RSFConfig} →
   Vec ℚ (hidden-dim config) → 
   Vec ℚ (input-dim config)
 rsf-scatter-inverse {config} state hidden =
-  Data.Vec.replicate 0ℚ
+  Data.Vec.replicate (input-dim config) 0ℚ
 
 rsf-gather-inverse : ∀ {config : RSFConfig} → 
   RSFState config → 
@@ -152,7 +153,7 @@ rsf-gather-inverse : ∀ {config : RSFConfig} →
   Vec ℚ (hidden-dim config)
 rsf-gather-inverse {config} state output =
   let debiased = vec-sub output (gather-bias state)
-  in Data.Vec.replicate 0ℚ
+  in Data.Vec.replicate (hidden-dim config) 0ℚ
 
 rsf-backward : ∀ {config : RSFConfig} → 
   RSFState config → 
@@ -178,11 +179,11 @@ lemma-rsf-forward-deterministic : ∀ {config : RSFConfig} (state : RSFState con
   rsf-forward state input1 ≡ rsf-forward state input2
 lemma-rsf-forward-deterministic state input1 input2 refl = refl
 
-lemma-vec-add-zero : ∀ {n} (v : Vec ℚ n) → vec-add v (Data.Vec.replicate 0ℚ) ≡ v
+lemma-vec-add-zero : ∀ {n} (v : Vec ℚ n) → vec-add v (Data.Vec.replicate n 0ℚ) ≡ v
 lemma-vec-add-zero [] = refl
 lemma-vec-add-zero (x ∷ xs) = cong₂ _∷_ (+-identityʳ x) (lemma-vec-add-zero xs)
 
-lemma-vec-sub-self : ∀ {n} (v : Vec ℚ n) → vec-sub v v ≡ Data.Vec.replicate 0ℚ
+lemma-vec-sub-self : ∀ {n} (v : Vec ℚ n) → vec-sub v v ≡ Data.Vec.replicate n 0ℚ
 lemma-vec-sub-self [] = refl
 lemma-vec-sub-self (x ∷ xs) = cong₂ _∷_ (+-inverseʳ x) (lemma-vec-sub-self xs)
 
@@ -228,10 +229,10 @@ rsf-compute-gradient : ∀ {config : RSFConfig} →
   RSFGradient config
 rsf-compute-gradient {config} state input target =
   mkRSFGradient 
-    (Data.Vec.replicate (Data.Vec.replicate 0ℚ))
-    (Data.Vec.replicate (Data.Vec.replicate 0ℚ))
-    (Data.Vec.replicate 0ℚ)
-    (Data.Vec.replicate 0ℚ)
+    (Data.Vec.replicate (input-dim config) (Data.Vec.replicate (hidden-dim config) 0ℚ))
+    (Data.Vec.replicate (hidden-dim config) (Data.Vec.replicate (output-dim config) 0ℚ))
+    (Data.Vec.replicate (hidden-dim config) 0ℚ)
+    (Data.Vec.replicate (output-dim config) 0ℚ)
 
 rsf-apply-gradient : ∀ {config : RSFConfig} → 
   RSFState config → 

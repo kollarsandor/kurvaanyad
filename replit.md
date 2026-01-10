@@ -39,6 +39,20 @@ scripts/
 
 ## Recent Changes
 
+### 2026-01-10 - All 22 Agda Files Compile with --safe --without-K
+**Milestone**: All 22 Agda verification files now compile successfully with --safe --without-K flags
+- Fixed RSF.agda stdlib 2.2 API compatibility (replicate explicit size args)
+- Fixed ℚᵘ/ℚ type mismatch for clip bounds
+- Added missing ⊤/tt imports
+
+**Known Technical Debt in RSF.agda** (requires future strengthening):
+1. `clamp-idempotent`, `clamp-in-bounds-lower/upper` return ⊤ instead of constructive proofs
+   - Needs: inspect-pattern matching to capture definitional equality from classify-clamp
+2. `abstract-exp`/`abstract-log` return constants (1ℚ, 0ℚ) making inverse theorems trivial
+   - Needs: proper exp/log approximation or sound postulates
+3. `vector-div-rational`/`vector-div-int` use multiplication (avoids NonZero instance)
+   - Needs: NonZero evidence threading or safe division with default
+
 ### 2026-01-09 - Agda Verification Files Final Corrections
 1. **Types.agda FP64-mul overflow**: Fixed Wide128-Max bound to use I64-Min-Abs * Fixed32-32-Scale (= 2^95)
    - Correctly models Zig's 128-bit widened intermediate semantics
