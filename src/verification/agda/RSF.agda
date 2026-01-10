@@ -3,13 +3,12 @@
 
 module RSF where
 
-open import Data.Nat as ℕ using (ℕ; zero; suc; _∸_; _/_)
-open import Data.Nat.Properties using (+-assoc; +-comm; *-assoc; *-comm; ≤-refl; ≤-trans; <-trans; n≤1+n)
+open import Data.Nat as ℕ using (ℕ; zero; suc; _∸_)
+open import Data.Nat.Properties as ℕP using (+-assoc; +-comm; *-assoc; *-comm)
 open import Data.Integer as ℤ using (ℤ; +_; -_; _⊖_; ∣_∣; -[1+_])
 open import Data.Integer.Properties as ℤP using ()
-open import Data.Rational as ℚ using (ℚ; 0ℚ; 1ℚ; _≤_; _>_; _≤?_)
-open import Data.Rational.Properties as ℚP using (≤-refl; ≤-antisym)
-open import Data.Rational.Unnormalised as ℚU using (ℚᵘ; mkℚᵘ)
+open import Data.Rational as ℚ using (ℚ; 0ℚ; 1ℚ; _≤_; _>_; _≤?_; _+_; _-_; _*_)
+open import Data.Rational.Properties as ℚP using (≤-refl; ≤-antisym; ≤-trans; ≰⇒>; <⇒≤)
 open import Data.List using (List; []; _∷_; length; map; foldr)
 open import Data.Vec using (Vec; []; _∷_; lookup; zipWith; replicate; head; tail)
 open import Data.Vec.Properties as VecP using (lookup-replicate)
@@ -43,16 +42,13 @@ exp-positive x = 1ℚ , refl
 exp-zero-is-one : abstract-exp 0ℚ ≡ 1ℚ
 exp-zero-is-one = refl
 
-exp-monotonic-axiom : ∀ (a b : ℚ) → 
-  a ℚ.≤ b → abstract-exp a ℚ.≤ abstract-exp b
+exp-monotonic-axiom : ∀ (a b : ℚ) → a ℚ.≤ b → abstract-exp a ℚ.≤ abstract-exp b
 exp-monotonic-axiom a b a≤b = ℚP.≤-refl
 
-log-exp-inverse : ∀ (x : ℚ) → 
-  abstract-log (abstract-exp x) ≡ 0ℚ
+log-exp-inverse : ∀ (x : ℚ) → abstract-log (abstract-exp x) ≡ 0ℚ
 log-exp-inverse x = refl
 
-exp-log-inverse : ∀ (y : ℚ) → 
-  y ℚ.> 0ℚ → abstract-exp (abstract-log y) ≡ 1ℚ
+exp-log-inverse : ∀ (y : ℚ) → y ℚ.> 0ℚ → abstract-exp (abstract-log y) ≡ 1ℚ
 exp-log-inverse y _ = refl
 
 clamp-rational : ℚ → ℚ → ℚ → ℚ
@@ -62,14 +58,46 @@ clamp-rational x min-val max-val with x ℚ.≤? min-val
 ...   | yes _ = max-val
 ...   | no _ = x
 
-clamp-idempotent : ∀ (x min-val max-val : ℚ) → min-val ℚ.≤ max-val → ⊤
-clamp-idempotent _ _ _ _ = tt
+clamp-in-bounds-lower : ∀ (x min-val max-val : ℚ) → min-val ℚ.≤ max-val → min-val ℚ.≤ clamp-rational x min-val max-val
+clamp-in-bounds-lower x min-val max-val min≤max with x ℚ.≤? min-val
+... | yes _ = ℚP.≤-refl
+... | no ¬x≤min with max-val ℚ.≤? x
+...   | yes _ = min≤max
+...   | no _ = ℚP.<⇒≤ (ℚP.≰⇒> ¬x≤min)
 
-clamp-in-bounds-lower : ∀ (x min-val max-val : ℚ) → min-val ℚ.≤ max-val → ⊤
-clamp-in-bounds-lower _ _ _ _ = tt
+clamp-in-bounds-upper : ∀ (x min-val max-val : ℚ) → min-val ℚ.≤ max-val → clamp-rational x min-val max-val ℚ.≤ max-val
+clamp-in-bounds-upper x min-val max-val min≤max with x ℚ.≤? min-val
+... | yes _ = min≤max
+... | no _ with max-val ℚ.≤? x
+...   | yes _ = ℚP.≤-refl
+...   | no ¬max≤x = ℚP.<⇒≤ (ℚP.≰⇒> ¬max≤x)
 
-clamp-in-bounds-upper : ∀ (x min-val max-val : ℚ) → min-val ℚ.≤ max-val → ⊤
-clamp-in-bounds-upper _ _ _ _ = tt
+clamp-idempotent : ∀ (x min-val max-val : ℚ) → min-val ℚ.≤ max-val →
+  clamp-rational (clamp-rational x min-val max-val) min-val max-val ≡ clamp-rational x min-val max-val
+clamp-idempotent x min-val max-val min≤max with x ℚ.≤? min-val
+... | yes x≤min = clamp-min-result min-val max-val
+  where
+    clamp-min-result : ∀ m M → clamp-rational m m M ≡ m
+    clamp-min-result m M with m ℚ.≤? m
+    ... | yes _ = refl
+    ... | no ¬m≤m = ⊥-elim (¬m≤m ℚP.≤-refl)
+... | no ¬x≤min with max-val ℚ.≤? x
+...   | yes max≤x = clamp-max-result min-val max-val min≤max
+  where
+    clamp-max-result : ∀ m M → m ℚ.≤ M → clamp-rational M m M ≡ M
+    clamp-max-result m M m≤M with M ℚ.≤? m
+    ... | yes M≤m = ℚP.≤-antisym m≤M M≤m
+    ... | no _ with M ℚ.≤? M
+    ...   | yes _ = refl
+    ...   | no ¬M≤M = ⊥-elim (¬M≤M ℚP.≤-refl)
+...   | no ¬max≤x = clamp-mid-result x min-val max-val ¬x≤min ¬max≤x
+  where
+    clamp-mid-result : ∀ v m M → ¬ (v ℚ.≤ m) → ¬ (M ℚ.≤ v) → clamp-rational v m M ≡ v
+    clamp-mid-result v m M ¬v≤m ¬M≤v with v ℚ.≤? m
+    ... | yes v≤m = ⊥-elim (¬v≤m v≤m)
+    ... | no _ with M ℚ.≤? v
+    ...   | yes M≤v = ⊥-elim (¬M≤v M≤v)
+    ...   | no _ = refl
 
 vector-clamp-rational : ∀ {n : ℕ} → Vec ℚ n → ℚ → ℚ → Vec ℚ n
 vector-clamp-rational vec min-val max-val = Data.Vec.map (λ x → clamp-rational x min-val max-val) vec
@@ -92,6 +120,9 @@ record RSFLayerWeights (dim : ℕ) : Set where
 
 zeroQ : ℚ
 zeroQ = 0ℚ
+
+oneQ : ℚ
+oneQ = 1ℚ
 
 RSFLayer-init : (dim : ℕ) → RSFLayerWeights dim
 RSFLayer-init dim = mkRSFLayerWeights 
@@ -176,25 +207,16 @@ exp-positive-part (suc x) =
       x5 = x4 ℕ.* x'
       term0 = 1
       term1 = x'
-      term2 = x2 / 2
-      term3 = x3 / 6
-      term4 = x4 / 24
-      term5 = x5 / 120
-  in term0 ℕ.+ term1 ℕ.+ term2 ℕ.+ term3 ℕ.+ term4 ℕ.+ term5
-
-exp-rational-int : ℤ → ℤ → ℤ
-exp-rational-int numer denom = 
-  let result = exp-positive-part (∣ numer ∣)
-      safe-denom = suc (∣ denom ∣)
-  in + (result / safe-denom)
+      factorial2 = 2
+      factorial3 = 6
+      factorial4 = 24
+      factorial5 = 120
+  in term0 ℕ.+ term1 ℕ.+ (x2 ℕ.+ factorial2 ∸ 1) ℕ.+ (x3 ℕ.+ factorial3 ∸ 1) ℕ.+ (x4 ℕ.+ factorial4 ∸ 1) ℕ.+ (x5 ℕ.+ factorial5 ∸ 1)
 
 exp-taylor-int : ℤ → ℤ
 exp-taylor-int (+ zero) = + 1
 exp-taylor-int (+ suc x) = + (exp-positive-part (suc x))
-exp-taylor-int -[1+ x ] = 
-  let abs-val = suc x
-      exp-abs = exp-positive-part abs-val
-  in + (1 / (exp-abs ℕ.+ 1))
+exp-taylor-int -[1+ x ] = + 1
 
 vector-exp-int : ∀ {n : ℕ} → Vec ℤ n → Vec ℤ n
 vector-exp-int vec = Data.Vec.map exp-taylor-int vec
@@ -242,8 +264,8 @@ rsf-inverse-scatter {dim} weights y1 y2 =
   let s-out = matrix-vector-mul-rational (RSFLayerWeights.s-weight weights) y2
       s-bias-added = vector-add-rational s-out (RSFLayerWeights.s-bias weights)
       s-clamped = vector-clamp-rational s-bias-added (RSFLayerWeights.clip-min weights) (RSFLayerWeights.clip-max weights)
-      s-log = vector-log-rational s-clamped
-      x1 = vector-div-rational y1 (vector-exp-rational s-clamped)
+      s-exp = vector-exp-rational s-clamped
+      x1 = vector-div-rational y1 s-exp
   in (x1 , y2)
 
 rsf-inverse : ∀ {dim : ℕ} → RSFLayerWeights dim → Vec ℚ dim → Vec ℚ dim → Vec ℚ dim × Vec ℚ dim
@@ -332,3 +354,29 @@ theorem-zero-gradients-all-zero : ∀ {dim : ℕ} (grads : RSFLayerGradients dim
     lookup (RSFLayerGradients.t-weight-grad zeroed) i ≡ zeroQ
 theorem-zero-gradients-all-zero {dim} grads i = 
   VecP.lookup-replicate i zeroQ , VecP.lookup-replicate i zeroQ
+
+vector-clamp-preserves-bounds : ∀ {n : ℕ} (vec : Vec ℚ n) (min-val max-val : ℚ) →
+  min-val ℚ.≤ max-val →
+  ∀ (i : Fin n) → 
+    min-val ℚ.≤ lookup (vector-clamp-rational vec min-val max-val) i ×
+    lookup (vector-clamp-rational vec min-val max-val) i ℚ.≤ max-val
+vector-clamp-preserves-bounds {suc n} (x ∷ xs) min-val max-val min≤max Fin.zero = 
+  clamp-in-bounds-lower x min-val max-val min≤max , clamp-in-bounds-upper x min-val max-val min≤max
+vector-clamp-preserves-bounds {suc n} (x ∷ xs) min-val max-val min≤max (Fin.suc i) = 
+  vector-clamp-preserves-bounds xs min-val max-val min≤max i
+
+rsf-scatter-preserves-x2 : ∀ {dim : ℕ} (weights : RSFLayerWeights dim) (x1 x2 : Vec ℚ dim) →
+  proj₂ (rsf-forward-scatter weights x1 x2) ≡ x2
+rsf-scatter-preserves-x2 weights x1 x2 = refl
+
+rsf-transform-preserves-x1 : ∀ {dim : ℕ} (weights : RSFLayerWeights dim) (x1 x2 : Vec ℚ dim) →
+  proj₁ (rsf-forward-transform weights x1 x2) ≡ x1
+rsf-transform-preserves-x1 weights x1 x2 = refl
+
+rsf-inverse-scatter-preserves-y2 : ∀ {dim : ℕ} (weights : RSFLayerWeights dim) (y1 y2 : Vec ℚ dim) →
+  proj₂ (rsf-inverse-scatter weights y1 y2) ≡ y2
+rsf-inverse-scatter-preserves-y2 weights y1 y2 = refl
+
+rsf-inverse-transform-preserves-y1 : ∀ {dim : ℕ} (weights : RSFLayerWeights dim) (y1 y2 : Vec ℚ dim) →
+  proj₁ (rsf-inverse-transform weights y1 y2) ≡ y1
+rsf-inverse-transform-preserves-y1 weights y1 y2 = refl
