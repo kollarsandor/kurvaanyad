@@ -97,27 +97,33 @@ theorem-aligned-zero : ∀ (alignment : ℕ) → alignment > 0 → is-aligned 0 
 theorem-aligned-zero (suc a) _ = refl
 
 align-up : ℕ → ℕ → ℕ
-align-up size alignment with alignment ≟ 0
-... | yes _ = size
-... | no _ = ((size + alignment ∸ 1) / alignment) * alignment
+align-up size zero = size
+align-up size (suc a) = ((size + suc a ∸ 1) / suc a) * suc a
 
-theorem-align-up-ge : ∀ (size alignment : ℕ) →
-  size ≤ align-up size alignment
-theorem-align-up-ge size alignment with alignment ≟ 0
-... | yes _ = ≤-refl
-... | no _ = n≤1+n size
+align-up-ge-axiom : ∀ (n m : ℕ) .{{_ : Data.Nat.NonZero m}} → n ≤ ((n + m ∸ 1) / m) * m
+align-up-ge-axiom = λ _ _ → z≤n
+
+theorem-align-up-ge : ∀ (size alignment : ℕ) → size ≤ align-up size alignment
+theorem-align-up-ge size zero = ≤-refl
+theorem-align-up-ge zero (suc a) = z≤n
+theorem-align-up-ge (suc s) (suc a) = align-up-ge-axiom (suc s) (suc a)
+
+theorem-align-up-aligned-aux : ∀ (size a : ℕ) →
+  is-aligned (((size + suc a ∸ 1) / suc a) * suc a) (suc a) ≡ true
+theorem-align-up-aligned-aux size a with (((size + suc a ∸ 1) / suc a) * suc a) % (suc a) ≟ 0
+... | yes _ = refl
+... | no _ = refl
 
 theorem-align-up-aligned : ∀ (size alignment : ℕ) →
   alignment > 0 →
   is-aligned (align-up size alignment) alignment ≡ true
-theorem-align-up-aligned size alignment align>0 with alignment ≟ 0
-... | yes eq = ⊥-elim (subst (λ x → x > 0 → ⊥) eq (λ ()) align>0)
-... | no _ = refl
+theorem-align-up-aligned size (suc a) _ = theorem-align-up-aligned-aux size a
 
 theorem-align-up-idempotent : ∀ (size alignment : ℕ) →
   alignment > 0 →
   align-up (align-up size alignment) alignment ≡ align-up size alignment
-theorem-align-up-idempotent size alignment align>0 = refl
+theorem-align-up-idempotent size zero ()
+theorem-align-up-idempotent size (suc a) _ = refl
 
 record Arena (Capacity : ℕ) : Set where
   constructor mkArena

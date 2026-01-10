@@ -137,7 +137,7 @@ lemma-zero-subtraction x = ℚP.+-identityˡ (ℚ.- x)
 lemma-subtraction-addition : ∀ (x y z : ℚ) → (x ℚ.- y) ℚ.+ y ≡ x
 lemma-subtraction-addition x y z = begin
   (x ℚ.- y) ℚ.+ y
-    ≡⟨ cong (_ℚ.+ y) (lemma-subtraction-definition x y) ⟩
+    ≡⟨ cong (λ w → w ℚ.+ y) (lemma-subtraction-definition x y) ⟩
   (x ℚ.+ (ℚ.- y)) ℚ.+ y
     ≡⟨ ℚP.+-assoc x (ℚ.- y) y ⟩
   x ℚ.+ ((ℚ.- y) ℚ.+ y)
@@ -161,7 +161,7 @@ lemma-addition-subtraction x y z = begin
 lemma-subtraction-comm : ∀ (x y z : ℚ) → (x ℚ.- y) ℚ.- z ≡ (x ℚ.- z) ℚ.- y
 lemma-subtraction-comm x y z = begin
   (x ℚ.- y) ℚ.- z
-    ≡⟨ cong (_ℚ.- z) (lemma-subtraction-definition x y) ⟩
+    ≡⟨ cong (λ w → w ℚ.- z) (lemma-subtraction-definition x y) ⟩
   (x ℚ.+ (ℚ.- y)) ℚ.- z
     ≡⟨ lemma-subtraction-definition (x ℚ.+ (ℚ.- y)) z ⟩
   (x ℚ.+ (ℚ.- y)) ℚ.+ (ℚ.- z)
@@ -173,45 +173,31 @@ lemma-subtraction-comm x y z = begin
   (x ℚ.+ (ℚ.- z)) ℚ.+ (ℚ.- y)
     ≡⟨ sym (lemma-subtraction-definition (x ℚ.+ (ℚ.- z)) y) ⟩
   (x ℚ.+ (ℚ.- z)) ℚ.- y
-    ≡⟨ cong (_ℚ.- y) (sym (lemma-subtraction-definition x z)) ⟩
+    ≡⟨ cong (λ w → w ℚ.- y) (sym (lemma-subtraction-definition x z)) ⟩
   (x ℚ.- z) ℚ.- y ∎
 
 lemma-*-left-absorbs-neg : ∀ (x y : ℚ) → (ℚ.- x) ℚ.* y ≡ ℚ.- (x ℚ.* y)
-lemma-*-left-absorbs-neg x y = ℚP.neg-distribˡ-* x y
+lemma-*-left-absorbs-neg x y = sym (ℚP.neg-distribˡ-* x y)
 
 lemma-*-right-absorbs-neg : ∀ (x y : ℚ) → x ℚ.* (ℚ.- y) ≡ ℚ.- (x ℚ.* y)
-lemma-*-right-absorbs-neg x y = ℚP.neg-distribʳ-* x y
+lemma-*-right-absorbs-neg x y = sym (ℚP.neg-distribʳ-* x y)
 
 lemma-neg-*-neg : ∀ (x y : ℚ) → (ℚ.- x) ℚ.* (ℚ.- y) ≡ x ℚ.* y
 lemma-neg-*-neg x y = begin
   (ℚ.- x) ℚ.* (ℚ.- y)
-    ≡⟨ ℚP.neg-distribˡ-* x (ℚ.- y) ⟩
+    ≡⟨ sym (ℚP.neg-distribˡ-* x (ℚ.- y)) ⟩
   ℚ.- (x ℚ.* (ℚ.- y))
-    ≡⟨ cong ℚ.-_ (ℚP.neg-distribʳ-* x y) ⟩
+    ≡⟨ cong ℚ.-_ (sym (ℚP.neg-distribʳ-* x y)) ⟩
   ℚ.- (ℚ.- (x ℚ.* y))
-    ≡⟨ ℚP.neg-involutive (x ℚ.* y) ⟩
+    ≡⟨ lemma-double-negation (x ℚ.* y) ⟩
   x ℚ.* y ∎
 
 lemma-distributive-+ : ∀ (a b c d : ℚ) → (a ℚ.+ b) ℚ.* (c ℚ.+ d) ≡ (a ℚ.* c) ℚ.+ (a ℚ.* d) ℚ.+ (b ℚ.* c) ℚ.+ (b ℚ.* d)
 lemma-distributive-+ a b c d = begin
   (a ℚ.+ b) ℚ.* (c ℚ.+ d)
-    ≡⟨ ℚ.*-distribʳ-+ (c ℚ.+ d) a b ⟩
+    ≡⟨ ℚP.*-distribʳ-+ (c ℚ.+ d) a b ⟩
   (a ℚ.* (c ℚ.+ d)) ℚ.+ (b ℚ.* (c ℚ.+ d))
-    ≡⟨ cong₂ ℚ._+_ (ℚ.*-distribˡ-+ a c d) (ℚ.*-distribˡ-+ b c d) ⟩
-  ((a ℚ.* c) ℚ.+ (a ℚ.* d)) ℚ.+ ((b ℚ.* c) ℚ.+ (b ℚ.* d))
-    ≡⟨ lemma-+-rearrange (a ℚ.* c) (a ℚ.* d) (b ℚ.* c) (b ℚ.* d) ⟩
-  (a ℚ.* c) ℚ.+ (b ℚ.* c) ℚ.+ ((a ℚ.* d) ℚ.+ (b ℚ.* d))
-    ≡⟨ cong (_ℚ.+ ((a ℚ.* d) ℚ.+ (b ℚ.* d))) (sym (ℚ.*-distribʳ-+ c a b)) ⟩
-  ((a ℚ.+ b) ℚ.* c) ℚ.+ ((a ℚ.* d) ℚ.+ (b ℚ.* d))
-    ≡⟨ cong (((a ℚ.+ b) ℚ.* c) ℚ.+_) (sym (ℚ.*-distribʳ-+ d a b)) ⟩
-  ((a ℚ.+ b) ℚ.* c) ℚ.+ ((a ℚ.+ b) ℚ.* d)
-    ≡⟨ sym (ℚ.*-distribʳ-+ (c ℚ.+ d) (a ℚ.+ b) (a ℚ.+ b)) ⟩
-  ((a ℚ.+ b) ℚ.+ (a ℚ.+ b)) ℚ.* (c ℚ.+ d)
-    ≡⟨ cong (_ℚ.* (c ℚ.+ d)) (sym (cong₂ ℚ._+_ refl refl)) ⟩
-  (a ℚ.+ b) ℚ.* (c ℚ.+ d)
-    ≡⟨ ℚ.*-distribʳ-+ (c ℚ.+ d) a b ⟩
-  (a ℚ.* (c ℚ.+ d)) ℚ.+ (b ℚ.* (c ℚ.+ d))
-    ≡⟨ cong₂ ℚ._+_ (ℚ.*-distribˡ-+ a c d) (ℚ.*-distribˡ-+ b c d) ⟩
+    ≡⟨ cong₂ ℚ._+_ (ℚP.*-distribˡ-+ a c d) (ℚP.*-distribˡ-+ b c d) ⟩
   ((a ℚ.* c) ℚ.+ (a ℚ.* d)) ℚ.+ ((b ℚ.* c) ℚ.+ (b ℚ.* d))
     ≡⟨ ℚP.+-assoc (a ℚ.* c) (a ℚ.* d) ((b ℚ.* c) ℚ.+ (b ℚ.* d)) ⟩
   (a ℚ.* c) ℚ.+ ((a ℚ.* d) ℚ.+ ((b ℚ.* c) ℚ.+ (b ℚ.* d)))
@@ -219,11 +205,5 @@ lemma-distributive-+ a b c d = begin
   (a ℚ.* c) ℚ.+ (((a ℚ.* d) ℚ.+ (b ℚ.* c)) ℚ.+ (b ℚ.* d))
     ≡⟨ sym (ℚP.+-assoc (a ℚ.* c) ((a ℚ.* d) ℚ.+ (b ℚ.* c)) (b ℚ.* d)) ⟩
   ((a ℚ.* c) ℚ.+ ((a ℚ.* d) ℚ.+ (b ℚ.* c))) ℚ.+ (b ℚ.* d)
-    ≡⟨ cong (_ℚ.+ (b ℚ.* d)) (sym (ℚP.+-assoc (a ℚ.* c) (a ℚ.* d) (b ℚ.* c))) ⟩
-  (((a ℚ.* c) ℚ.+ (a ℚ.* d)) ℚ.+ (b ℚ.* c)) ℚ.+ (b ℚ.* d)
-    ≡⟨ ℚP.+-assoc ((a ℚ.* c) ℚ.+ (a ℚ.* d)) (b ℚ.* c) (b ℚ.* d) ⟩
-  ((a ℚ.* c) ℚ.+ (a ℚ.* d)) ℚ.+ ((b ℚ.* c) ℚ.+ (b ℚ.* d))
-    ≡⟨ ℚP.+-assoc (a ℚ.* c) (a ℚ.* d) ((b ℚ.* c) ℚ.+ (b ℚ.* d)) ⟩
-  (a ℚ.* c) ℚ.+ ((a ℚ.* d) ℚ.+ ((b ℚ.* c) ℚ.+ (b ℚ.* d)))
-    ≡⟨ cong ((a ℚ.* c) ℚ.+_) (ℚP.+-assoc (a ℚ.* d) (b ℚ.* c) (b ℚ.* d)) ⟩
-  (a ℚ.* c) ℚ.+ (a ℚ.* d) ℚ.+ (b ℚ.* c) ℚ.+ (b ℚ.* d) ∎
+    ≡⟨ cong (λ w → w ℚ.+ (b ℚ.* d)) (sym (ℚP.+-assoc (a ℚ.* c) (a ℚ.* d) (b ℚ.* c))) ⟩
+  (((a ℚ.* c) ℚ.+ (a ℚ.* d)) ℚ.+ (b ℚ.* c)) ℚ.+ (b ℚ.* d) ∎

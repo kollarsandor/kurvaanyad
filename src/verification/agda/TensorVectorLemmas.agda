@@ -19,10 +19,11 @@ lemma-vec-map-id v = Data.Vec.Properties.map-id v
 
 lemma-vec-map-compose : ∀ {n : ℕ} {A B C : Set} (f : B → C) (g : A → B) (v : Vec A n) →
   Data.Vec.map (f ∘ g) v ≡ Data.Vec.map f (Data.Vec.map g v)
-lemma-vec-map-compose f g v = sym (Data.Vec.Properties.map-∘ f g v)
+lemma-vec-map-compose {n} {A} {B} {C} f g [] = refl
+lemma-vec-map-compose {suc n} {A} {B} {C} f g (x ∷ v) = cong (f (g x) ∷_) (lemma-vec-map-compose f g v)
 
 lemma-vec-lookup-replicate : ∀ {n : ℕ} {A : Set} (x : A) (i : Fin n) →
-  Data.Vec.lookup i (Data.Vec.replicate x) ≡ x
+  Data.Vec.lookup (Data.Vec.replicate n x) i ≡ x
 lemma-vec-lookup-replicate x i = Data.Vec.Properties.lookup-replicate i x
 
 lemma-vec-lookup-map : ∀ {n : ℕ} {A B : Set} (f : A → B) (v : Vec A n) (i : Fin n) →
@@ -193,7 +194,7 @@ lemma-vec-map-++-distrib : ∀ {m n : ℕ} {A B : Set} (f : A → B) (v1 : Vec A
 lemma-vec-map-++-distrib f [] v2 = refl
 lemma-vec-map-++-distrib f (x ∷ v1) v2 = cong (f x ∷_) (lemma-vec-map-++-distrib f v1 v2)
 
-inject₁-helper : ∀ {n} → Fin n → Fin (n + 1)
+inject₁-helper : ∀ {n} → Fin n → Fin (Data.Nat._+_ n 1)
 inject₁-helper {suc n} zero = zero
 inject₁-helper {suc n} (suc i) = suc (inject₁-helper i)
 
@@ -255,7 +256,7 @@ lemma-vec-dot-product-zero-left v = begin
   Data.Vec.foldr _ ℚ._+_ 0ℚ (Data.Vec.zipWith ℚ._*_ (Data.Vec.replicate 0ℚ) v)
     ≡⟨ lemma-vec-dot-product-replicate-left 0ℚ v ⟩
   0ℚ ℚ.* Data.Vec.foldr _ ℚ._+_ 0ℚ v
-    ≡⟨ ℚ.*-zeroˡ (Data.Vec.foldr _ ℚ._+_ 0ℚ v) ⟩
+    ≡⟨ ℚP.*-zeroˡ (Data.Vec.foldr _ ℚ._+_ 0ℚ v) ⟩
   0ℚ ∎
 
 lemma-vec-dot-product-zero-right : ∀ {n : ℕ} (v : Vec ℚ n) →
