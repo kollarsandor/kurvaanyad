@@ -3,7 +3,7 @@
 
 module MemoryVerification where
 
-open import Data.Nat using (ℕ; zero; suc; _+_; _*_; _∸_; _≤_; _<_; _≟_; s≤s; z≤n; _⊔_; _/_; _%_)
+open import Data.Nat using (ℕ; zero; suc; _+_; _*_; _∸_; _≤_; _<_; _>_; _≟_; s≤s; z≤n; _⊔_; _/_; _%_; _≤?_)
 open import Data.Nat.Properties using (+-assoc; +-comm; *-assoc; *-comm; ≤-refl; ≤-trans; <-trans; n≤1+n; ≤-pred; m+[n∸m]≡n; ∸-mono)
 open import Data.List using (List; []; _∷_; length; map; foldr; _++_; filter; reverse)
 open import Data.Vec using (Vec; []; _∷_; lookup; zipWith; replicate; head; tail; updateAt)
@@ -163,10 +163,7 @@ theorem-arena-allocate-increases-used : ∀ {Capacity : ℕ} →
   (size alignment : ℕ) → (arena : Arena Capacity) →
   (offset : ℕ) → (arena' : Arena Capacity) →
   arena-allocate size alignment arena ≡ just (offset , arena') →
-  used arena < used arena' ∨ size ≡ 0
-  where
-    _∨_ : Set → Set → Set
-    A ∨ B = A ⊎ B
+  (used arena < used arena') ⊎ (size ≡ 0)
 theorem-arena-allocate-increases-used {Capacity} size alignment arena offset arena' eq
   with used arena + size ≤? Capacity
 ... | yes prf with size ≟ 0
@@ -365,15 +362,13 @@ theorem-split-block-preserves-total-size block size size-bound with size <? Memo
   ∎
 ... | no size≮block-size = +-comm (MemoryBlock.size block) 0
 
+split-block-head : List MemoryBlock → MemoryBlock
+split-block-head [] = mkBlock 0 0 Free 1
+split-block-head (x ∷ _) = x
+
 theorem-split-block-first-allocated : ∀ (block : MemoryBlock) → (size : ℕ) →
-  ∀ (first : MemoryBlock) →
-  first ∈ split-block block size →
-  first ≡ head (split-block block size) →
-  status first ≡ Allocated
-  where
-    open import Data.Vec using (head)
-theorem-split-block-first-allocated block size first first-in first-head
-  with size <? MemoryBlock.size block
+  status (split-block-head (split-block block size)) ≡ Allocated
+theorem-split-block-first-allocated block size with size <? MemoryBlock.size block
 ... | yes _ = refl
 ... | no _ = refl
 

@@ -8,7 +8,7 @@ open import Data.Nat.Properties
 open import Data.Vec using (Vec; lookup; zipWith; replicate; map; foldr)
 open import Data.Fin using (Fin; toℕ)
 open import Data.Rational as ℚ using (ℚ; _+_; _*_; 0ℚ; 1ℚ)
-open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; cong₂)
+open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; cong₂; module ≡-Reasoning)
 open ≡-Reasoning
 
 Matrix : ℕ → ℕ → Set

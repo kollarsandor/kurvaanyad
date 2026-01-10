@@ -10,7 +10,7 @@ open import Data.Vec using (Vec; []; _∷_; lookup; _++_; head; tail; take; drop
 open import Data.Fin using (Fin; zero; suc; toℕ)
 open import Data.Rational using (ℚ; 0ℚ; 1ℚ; _+_; _*_; _-_; _/_; -_; ∣_∣)
 open import Data.Rational.Properties using (+-assoc; +-comm; *-assoc; *-comm; +-identityˡ; +-identityʳ; *-identityˡ; *-identityʳ; +-inverseˡ; +-inverseʳ; *-distribˡ-+; *-distribʳ-+)
-open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; cong₂; subst)
+open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; cong₂; subst; module ≡-Reasoning)
 open import Data.Product using (_×_; _,_; proj₁; proj₂; ∃)
 open import Function using (_∘_; id)
 open ≡-Reasoning

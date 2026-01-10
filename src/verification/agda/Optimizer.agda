@@ -3,7 +3,7 @@
 
 module Optimizer where
 
-open import Data.Nat using (ℕ; zero; suc; _+_; _*_; _∸_; _≤_; _<_; _≟_; s≤s; z≤n; _/_)
+open import Data.Nat using (ℕ; zero; suc; _+_; _*_; _∸_; _≤_; _<_; _>_; _≟_; s≤s; z≤n; _/_)
 open import Data.Nat.Properties using (+-assoc; +-comm; *-assoc; *-comm; ≤-refl; ≤-trans; <-trans; n≤1+n; m≤m+n; +-mono-≤)
 open import Data.List using (List; []; _∷_; length; map; foldr; zipWith)
 open import Data.Vec using (Vec; []; _∷_; lookup; zipWith; replicate; head; tail; _++_)

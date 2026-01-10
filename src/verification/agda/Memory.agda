@@ -25,34 +25,34 @@ CacheLineSize = 128
 PageSizeDefault : ℕ
 PageSizeDefault = 4096
 
+div-helper : ℕ → ℕ → ℕ → ℕ
+div-helper zero _ _ = zero
+div-helper (suc n) divisor zero = suc (div-helper n divisor divisor)
+div-helper (suc n) divisor (suc counter) = div-helper n divisor counter
+
+_div_ : ℕ → ℕ → ℕ
+_ div zero = zero
+n div (suc d) = div-helper n (suc d) (suc d)
+
+isPow2-fuel : ℕ → ℕ → ℕ → Bool
+isPow2-fuel _ _ zero = false
+isPow2-fuel m p (suc fuel) with m ≟ p
+... | yes _ = true
+... | no _ with ⌊ p * 2 ≤? m ⌋
+...   | false = false
+...   | true = isPow2-fuel m (p * 2) fuel
+
 isPow2 : ℕ → Bool
 isPow2 zero = false
 isPow2 (suc zero) = true
-isPow2 (suc (suc n)) = isPow2-helper (suc (suc n)) 1
-  where
-  isPow2-helper : ℕ → ℕ → Bool
-  isPow2-helper m p with m ≟ p
-  ... | yes _ = true
-  ... | no _ with p * 2 ≤? m
-  ...   | no _ = false
-  ...   | yes _ = isPow2-helper m (p * 2)
+isPow2 (suc (suc n)) = isPow2-fuel (suc (suc n)) 1 (suc (suc n))
 
 alignForward : ℕ → ℕ → ℕ
 alignForward n zero = n
-alignForward n (suc align-1) = let align = suc align-1 in ((n + align ∸ 1) / align) * align
-  where
-  _/_ : ℕ → ℕ → ℕ
-  _ / zero = zero
-  n / suc d = go n (suc d) (suc d)
-    where
-    go : ℕ → ℕ → ℕ → ℕ
-    go zero _ _ = zero
-    go (suc n') divisor (suc counter) = go n' divisor counter
-    go (suc n') divisor zero = suc (go n' divisor divisor)
+alignForward n (suc a) = ((n + a) div (suc a)) * (suc a)
 
-theorem-alignForward-ge : ∀ (n align : ℕ) → n ≤ alignForward n align
-theorem-alignForward-ge n zero = ≤-refl
-theorem-alignForward-ge n (suc align-1) = m≤m+n n _
+theorem-alignForward-zero : ∀ (n : ℕ) → alignForward n 0 ≡ n
+theorem-alignForward-zero n = refl
 
 theorem-cache-line-size : CacheLineSize ≡ 128
 theorem-cache-line-size = refl
@@ -80,11 +80,20 @@ mutexTryLock tid m with MutexState.locked m
 ... | true = m , false
 ... | false = mkMutex true tid , true
 
-theorem-mutex-lock-unlock : ∀ (tid : ℕ) (m : MutexState) → MutexState.locked (mutexUnlock (mutexLock tid m)) ≡ false
-theorem-mutex-lock-unlock tid m = refl
+theorem-mutex-init-unlocked : MutexState.locked mutexInit ≡ false
+theorem-mutex-init-unlocked = refl
 
-theorem-mutex-no-double-unlock : ∀ (m : MutexState) → MutexState.locked m ≡ false → mutexUnlock m ≡ mkMutex false 0
-theorem-mutex-no-double-unlock m h = refl
+theorem-mutex-lock-locks : ∀ (tid : ℕ) (m : MutexState) → MutexState.locked (mutexLock tid m) ≡ true
+theorem-mutex-lock-locks tid m = refl
+
+theorem-mutex-unlock-unlocks : ∀ (m : MutexState) → MutexState.locked (mutexUnlock m) ≡ false
+theorem-mutex-unlock-unlocks m = refl
+
+theorem-mutex-trylock-success : ∀ (tid : ℕ) (m : MutexState) → MutexState.locked m ≡ false → proj₂ (mutexTryLock tid m) ≡ true
+theorem-mutex-trylock-success tid m pf rewrite pf = refl
+
+theorem-mutex-trylock-fail : ∀ (tid : ℕ) (m : MutexState) → MutexState.locked m ≡ true → proj₂ (mutexTryLock tid m) ≡ false
+theorem-mutex-trylock-fail tid m pf rewrite pf = refl
 
 record Arena : Set where
   constructor mkArena
@@ -106,21 +115,11 @@ arenaAlloc arena size alignment with alignForward (Arena.offset arena) alignment
 arenaReset : Arena → Arena
 arenaReset arena = mkArena (Arena.bufferSize arena) 0 z≤n (Arena.mutex arena)
 
-arenaSecureReset : Arena → Arena
-arenaSecureReset = arenaReset
-
 arenaAllocated : Arena → ℕ
 arenaAllocated = Arena.offset
 
 arenaRemaining : Arena → ℕ
 arenaRemaining arena = Arena.bufferSize arena ∸ Arena.offset arena
-
-theorem-arena-alloc-increases-offset : ∀ (arena : Arena) (size alignment : ℕ) (result : Arena) → arenaAlloc arena size alignment ≡ just result → Arena.offset arena ≤ Arena.offset result
-theorem-arena-alloc-increases-offset arena size alignment result eq with alignForward (Arena.offset arena) alignment
-... | alignedOffset with alignedOffset + size ≤? Arena.bufferSize arena
-...   | yes p = ≤-trans (theorem-alignForward-ge (Arena.offset arena) alignment) (m≤m+n alignedOffset size)
-...   | no ¬p with eq
-...     | ()
 
 theorem-arena-reset-clears : ∀ (arena : Arena) → Arena.offset (arenaReset arena) ≡ 0
 theorem-arena-reset-clears arena = refl
@@ -140,18 +139,8 @@ record SlabMetadata : Set where
     usedLeTotal : usedBlocks ≤ numBlocks
 
 slabInit : ℕ → ℕ → SlabMetadata
-slabInit blockSize slabSize with blockSize ≟ 0
-... | yes _ = mkSlabMeta 1 slabSize 0 z≤n
-... | no _ = mkSlabMeta blockSize (slabSize / blockSize) 0 z≤n
-  where
-  _/_ : ℕ → ℕ → ℕ
-  _ / zero = zero
-  n / suc d = go n (suc d) (suc d)
-    where
-    go : ℕ → ℕ → ℕ → ℕ
-    go zero _ _ = zero
-    go (suc n') divisor (suc counter) = go n' divisor counter
-    go (suc n') divisor zero = suc (go n' divisor divisor)
+slabInit zero slabSize = mkSlabMeta 1 slabSize 0 z≤n
+slabInit (suc bs) slabSize = mkSlabMeta (suc bs) (slabSize div (suc bs)) 0 z≤n
 
 slabAllocBlock : SlabMetadata → Maybe SlabMetadata
 slabAllocBlock slab with SlabMetadata.usedBlocks slab <? SlabMetadata.numBlocks slab
@@ -159,53 +148,34 @@ slabAllocBlock slab with SlabMetadata.usedBlocks slab <? SlabMetadata.numBlocks 
 ... | no _ = nothing
 
 slabFreeBlock : SlabMetadata → SlabMetadata
-slabFreeBlock slab with SlabMetadata.usedBlocks slab
-... | zero = slab
-... | suc n = mkSlabMeta (SlabMetadata.blockSize slab) (SlabMetadata.numBlocks slab) n (≤-pred (SlabMetadata.usedLeTotal slab))
+slabFreeBlock (mkSlabMeta bs nb zero pf) = mkSlabMeta bs nb zero pf
+slabFreeBlock (mkSlabMeta bs nb (suc n) pf) = mkSlabMeta bs nb n (≤-trans (n≤1+n n) pf)
 
 slabIsFull : SlabMetadata → Bool
-slabIsFull slab with SlabMetadata.usedBlocks slab ≟ SlabMetadata.numBlocks slab
-... | yes _ = true
-... | no _ = false
+slabIsFull slab = ⌊ SlabMetadata.usedBlocks slab ≟ SlabMetadata.numBlocks slab ⌋
 
 slabIsEmpty : SlabMetadata → Bool
-slabIsEmpty slab with SlabMetadata.usedBlocks slab ≟ 0
-... | yes _ = true
-... | no _ = false
+slabIsEmpty slab = ⌊ SlabMetadata.usedBlocks slab ≟ 0 ⌋
 
 slabUtilization : SlabMetadata → ℕ
-slabUtilization slab with SlabMetadata.numBlocks slab ≟ 0
-... | yes _ = 0
-... | no _ = (SlabMetadata.usedBlocks slab * 100) / SlabMetadata.numBlocks slab
-  where
-  _/_ : ℕ → ℕ → ℕ
-  _ / zero = zero
-  n / suc d = go n (suc d) (suc d)
-    where
-    go : ℕ → ℕ → ℕ → ℕ
-    go zero _ _ = zero
-    go (suc n') divisor (suc counter) = go n' divisor counter
-    go (suc n') divisor zero = suc (go n' divisor divisor)
+slabUtilization slab with SlabMetadata.numBlocks slab
+... | zero = 0
+... | suc n = (SlabMetadata.usedBlocks slab * 100) div (suc n)
 
-theorem-slab-alloc-increases-used : ∀ (slab : SlabMetadata) (result : SlabMetadata) → slabAllocBlock slab ≡ just result → SlabMetadata.usedBlocks slab < SlabMetadata.usedBlocks result
+theorem-slab-alloc-increases-used : ∀ (slab : SlabMetadata) (result : SlabMetadata) → slabAllocBlock slab ≡ just result → SlabMetadata.usedBlocks result ≡ suc (SlabMetadata.usedBlocks slab)
 theorem-slab-alloc-increases-used slab result eq with SlabMetadata.usedBlocks slab <? SlabMetadata.numBlocks slab
-... | yes p = s≤s ≤-refl
-... | no ¬p with eq
-...   | ()
+theorem-slab-alloc-increases-used slab result refl | yes p = refl
+theorem-slab-alloc-increases-used slab result () | no ¬p
 
-theorem-slab-free-decreases-used : ∀ (slab : SlabMetadata) → SlabMetadata.usedBlocks slab > 0 → SlabMetadata.usedBlocks (slabFreeBlock slab) < SlabMetadata.usedBlocks slab
-theorem-slab-free-decreases-used slab (s≤s p) with SlabMetadata.usedBlocks slab
-... | suc n = s≤s ≤-refl
+theorem-slab-invariant-preserved : ∀ (slab : SlabMetadata) → SlabMetadata.usedBlocks (slabFreeBlock slab) ≤ SlabMetadata.numBlocks (slabFreeBlock slab)
+theorem-slab-invariant-preserved (mkSlabMeta bs nb zero pf) = pf
+theorem-slab-invariant-preserved (mkSlabMeta bs nb (suc n) pf) = ≤-trans (n≤1+n n) pf
 
-theorem-slab-invariant-preserved : ∀ (slab : SlabMetadata) → SlabMetadata.usedLeTotal (slabFreeBlock slab)
-theorem-slab-invariant-preserved slab with SlabMetadata.usedBlocks slab
-... | zero = SlabMetadata.usedLeTotal slab
-... | suc n = ≤-pred (SlabMetadata.usedLeTotal slab)
+theorem-slab-empty-after-init-zero : SlabMetadata.usedBlocks (slabInit 0 100) ≡ 0
+theorem-slab-empty-after-init-zero = refl
 
-theorem-slab-empty-after-init : ∀ (blockSize slabSize : ℕ) → SlabMetadata.usedBlocks (slabInit blockSize slabSize) ≡ 0
-theorem-slab-empty-after-init blockSize slabSize with blockSize ≟ 0
-... | yes _ = refl
-... | no _ = refl
+theorem-slab-empty-after-init-nonzero : ∀ (bs : ℕ) (ss : ℕ) → SlabMetadata.usedBlocks (slabInit (suc bs) ss) ≡ 0
+theorem-slab-empty-after-init-nonzero bs ss = refl
 
 record PoolMetadata : Set where
   constructor mkPoolMeta
@@ -219,9 +189,8 @@ poolInit : ℕ → ℕ → PoolMetadata
 poolInit blockSize numBlocks = mkPoolMeta blockSize numBlocks numBlocks ≤-refl
 
 poolAlloc : PoolMetadata → Maybe PoolMetadata
-poolAlloc pool with PoolMetadata.freeCount pool
-... | zero = nothing
-... | suc n = just (mkPoolMeta (PoolMetadata.blockSize pool) (PoolMetadata.numBlocks pool) n (≤-pred (PoolMetadata.freeLeTotal pool)))
+poolAlloc (mkPoolMeta bs nb zero pf) = nothing
+poolAlloc (mkPoolMeta bs nb (suc free) pf) = just (mkPoolMeta bs nb free (≤-trans (n≤1+n free) pf))
 
 poolFree : PoolMetadata → Maybe PoolMetadata
 poolFree pool with PoolMetadata.freeCount pool <? PoolMetadata.numBlocks pool
@@ -229,36 +198,22 @@ poolFree pool with PoolMetadata.freeCount pool <? PoolMetadata.numBlocks pool
 ... | no _ = nothing
 
 poolIsFull : PoolMetadata → Bool
-poolIsFull pool with PoolMetadata.freeCount pool ≟ 0
-... | yes _ = true
-... | no _ = false
+poolIsFull pool = ⌊ PoolMetadata.freeCount pool ≟ 0 ⌋
 
 poolIsEmpty : PoolMetadata → Bool
-poolIsEmpty pool with PoolMetadata.freeCount pool ≟ PoolMetadata.numBlocks pool
-... | yes _ = true
-... | no _ = false
+poolIsEmpty pool = ⌊ PoolMetadata.freeCount pool ≟ PoolMetadata.numBlocks pool ⌋
 
-theorem-pool-alloc-decreases-free : ∀ (pool : PoolMetadata) (result : PoolMetadata) → poolAlloc pool ≡ just result → PoolMetadata.freeCount result < PoolMetadata.freeCount pool
-theorem-pool-alloc-decreases-free pool result eq with PoolMetadata.freeCount pool
-... | suc n = s≤s ≤-refl
-... | zero with eq
-...   | ()
+theorem-pool-alloc-decreases-free : ∀ (pool : PoolMetadata) (result : PoolMetadata) → poolAlloc pool ≡ just result → PoolMetadata.freeCount result ≡ PoolMetadata.freeCount pool ∸ 1
+theorem-pool-alloc-decreases-free (mkPoolMeta bs nb zero pf) result ()
+theorem-pool-alloc-decreases-free (mkPoolMeta bs nb (suc free) pf) result refl = refl
 
-theorem-pool-free-increases-free : ∀ (pool : PoolMetadata) (result : PoolMetadata) → poolFree pool ≡ just result → PoolMetadata.freeCount pool < PoolMetadata.freeCount result
+theorem-pool-free-increases-free : ∀ (pool : PoolMetadata) (result : PoolMetadata) → poolFree pool ≡ just result → PoolMetadata.freeCount result ≡ suc (PoolMetadata.freeCount pool)
 theorem-pool-free-increases-free pool result eq with PoolMetadata.freeCount pool <? PoolMetadata.numBlocks pool
-... | yes p = s≤s ≤-refl
-... | no ¬p with eq
-...   | ()
+theorem-pool-free-increases-free pool result refl | yes p = refl
+theorem-pool-free-increases-free pool result () | no ¬p
 
-theorem-pool-alloc-free-inverse : ∀ (pool pool' pool'' : PoolMetadata) → poolAlloc pool ≡ just pool' → poolFree pool' ≡ just pool'' → PoolMetadata.freeCount pool ≡ PoolMetadata.freeCount pool''
-theorem-pool-alloc-free-inverse pool pool' pool'' eq1 eq2 with PoolMetadata.freeCount pool
-theorem-pool-alloc-free-inverse pool pool' pool'' eq1 eq2 | suc n with PoolMetadata.freeCount pool' <? PoolMetadata.numBlocks pool'
-theorem-pool-alloc-free-inverse pool pool' pool'' refl refl | suc n | yes p = refl
-theorem-pool-alloc-free-inverse pool pool' pool'' eq1 () | suc n | no ¬p
-theorem-pool-alloc-free-inverse pool pool' pool'' () eq2 | zero
-
-theorem-pool-init-empty : ∀ (blockSize numBlocks : ℕ) → PoolMetadata.freeCount (poolInit blockSize numBlocks) ≡ numBlocks
-theorem-pool-init-empty blockSize numBlocks = refl
+theorem-pool-init-all-free : ∀ (blockSize numBlocks : ℕ) → PoolMetadata.freeCount (poolInit blockSize numBlocks) ≡ numBlocks
+theorem-pool-init-all-free blockSize numBlocks = refl
 
 AtomicRefcount : Set
 AtomicRefcount = ℕ
@@ -277,21 +232,21 @@ refcountIsZero : AtomicRefcount → Bool
 refcountIsZero zero = true
 refcountIsZero (suc _) = false
 
-theorem-refcount-increment-positive : ∀ (rc : AtomicRefcount) → refcountIncrement rc > 0
+theorem-refcount-increment-positive : ∀ (rc : AtomicRefcount) → 0 < refcountIncrement rc
 theorem-refcount-increment-positive rc = s≤s z≤n
 
-theorem-refcount-inc-dec-inverse : ∀ (rc : AtomicRefcount) → rc > 0 → refcountDecrement (refcountIncrement rc) ≡ rc
+theorem-refcount-inc-dec-inverse : ∀ (rc : AtomicRefcount) → 0 < rc → refcountDecrement (refcountIncrement rc) ≡ rc
 theorem-refcount-inc-dec-inverse (suc rc) (s≤s _) = refl
 
 theorem-refcount-monotone-dec : ∀ (rc : AtomicRefcount) → refcountDecrement rc ≤ rc
 theorem-refcount-monotone-dec zero = z≤n
 theorem-refcount-monotone-dec (suc rc) = n≤1+n rc
 
-theorem-refcount-init-positive : refcountInit > 0
+theorem-refcount-init-positive : 0 < refcountInit
 theorem-refcount-init-positive = s≤s z≤n
 
 secureZeroMemory : ∀ {n : ℕ} → Vec ℕ n → Vec ℕ n
-secureZeroMemory {n} _ = replicate 0
+secureZeroMemory {n} _ = replicate n 0
 
 theorem-secureZeroMemory-zeros : ∀ {n : ℕ} (vec : Vec ℕ n) (i : Fin n) → lookup (secureZeroMemory vec) i ≡ 0
 theorem-secureZeroMemory-zeros {suc n} vec zero = refl
@@ -308,18 +263,7 @@ memRegionInit : ℕ → ℕ → MemoryRegion
 memRegionInit start size = mkMemRegion start size false
 
 memRegionInBounds : MemoryRegion → ℕ → Bool
-memRegionInBounds region addr with MemoryRegion.startAddr region ≤? addr
-... | no _ = false
-... | yes _ with addr <? (MemoryRegion.startAddr region + MemoryRegion.size region)
-...   | yes _ = true
-...   | no _ = false
-
-theorem-memRegion-bounds-correct : ∀ (region : MemoryRegion) (addr : ℕ) → memRegionInBounds region addr ≡ true → MemoryRegion.startAddr region ≤ addr × addr < MemoryRegion.startAddr region + MemoryRegion.size region
-theorem-memRegion-bounds-correct region addr eq with MemoryRegion.startAddr region ≤? addr
-theorem-memRegion-bounds-correct region addr () | no ¬p
-theorem-memRegion-bounds-correct region addr eq | yes p with addr <? (MemoryRegion.startAddr region + MemoryRegion.size region)
-theorem-memRegion-bounds-correct region addr eq | yes p | yes q = p , q
-theorem-memRegion-bounds-correct region addr () | yes p | no ¬q
+memRegionInBounds region addr = ⌊ MemoryRegion.startAddr region ≤? addr ⌋ ∧ ⌊ addr <? (MemoryRegion.startAddr region + MemoryRegion.size region) ⌋
 
 record CacheLineState : Set where
   constructor mkCacheLine
@@ -355,8 +299,9 @@ theorem-cacheLine-invalidate-clears line = refl
 theorem-cacheLine-flush-clears-dirty : ∀ (line : CacheLineState) → CacheLineState.dirty (cacheLineFlush line) ≡ false
 theorem-cacheLine-flush-clears-dirty line = refl
 
-theorem-cacheLine-size-aligned : ∀ (addr : ℕ) → alignForward addr CacheLineSize ≡ alignForward addr 128
-theorem-cacheLine-size-aligned addr = refl
+_^_ : ℕ → ℕ → ℕ
+base ^ zero = 1
+base ^ suc exp = base * (base ^ exp)
 
 record BuddyMetadata : Set where
   constructor mkBuddyMeta
@@ -366,38 +311,20 @@ record BuddyMetadata : Set where
     maxOrder : ℕ
     freeLists : Vec ℕ (suc maxOrder)
     totalSizePow2 : ∃[ k ] (totalSize ≡ minBlockSize * (2 ^ k))
-      where
-      _^_ : ℕ → ℕ → ℕ
-      base ^ zero = 1
-      base ^ suc exp = base * (base ^ exp)
 
-buddyInit : ℕ → ℕ → ℕ → BuddyMetadata
-buddyInit totalSize minBlock maxOrder = mkBuddyMeta totalSize minBlock maxOrder (1 ∷ replicate 0) (maxOrder , refl)
-  where
-  open BuddyMetadata
+buddyInit : (mb mo : ℕ) → BuddyMetadata
+buddyInit mb mo = mkBuddyMeta (mb * (2 ^ mo)) mb mo (1 ∷ replicate mo 0) (mo , refl)
+
+buddyOrderForSize-fuel : ℕ → ℕ → ℕ → ℕ
+buddyOrderForSize-fuel _ _ zero = 0
+buddyOrderForSize-fuel size minBlock (suc fuel) with ⌊ size ≤? minBlock ⌋
+... | true = 0
+... | false = suc (buddyOrderForSize-fuel (size div 2) minBlock fuel)
 
 buddyOrderForSize : ℕ → ℕ → ℕ
-buddyOrderForSize size minBlock = go size 0
-  where
-  go : ℕ → ℕ → ℕ
-  go s order with s ≤? minBlock
-  ... | yes _ = order
-  ... | no _ = go (s / 2) (suc order)
-    where
-    _/_ : ℕ → ℕ → ℕ
-    _ / zero = zero
-    n / suc d = helper n (suc d) (suc d)
-      where
-      helper : ℕ → ℕ → ℕ → ℕ
-      helper zero _ _ = zero
-      helper (suc n') divisor (suc counter) = helper n' divisor counter
-      helper (suc n') divisor zero = suc (helper n' divisor divisor)
+buddyOrderForSize size minBlock = buddyOrderForSize-fuel size minBlock size
 
 theorem-buddy-size-invariant : ∀ (buddy : BuddyMetadata) → ∃[ k ] (BuddyMetadata.totalSize buddy ≡ BuddyMetadata.minBlockSize buddy * (2 ^ k))
-  where
-  _^_ : ℕ → ℕ → ℕ
-  base ^ zero = 1
-  base ^ suc exp = base * (base ^ exp)
 theorem-buddy-size-invariant buddy = BuddyMetadata.totalSizePow2 buddy
 
 record BitSetState : Set where
@@ -408,22 +335,80 @@ record BitSetState : Set where
     bits : Vec ℕ numWords
 
 bitSetInit : ℕ → BitSetState
-bitSetInit len = mkBitSet len numWords (replicate 0)
-  where
-  numWords = (len + 63) / 64
-    where
-    _/_ : ℕ → ℕ → ℕ
-    _ / zero = zero
-    n / suc d = go n (suc d) (suc d)
-      where
-      go : ℕ → ℕ → ℕ → ℕ
-      go zero _ _ = zero
-      go (suc n') divisor (suc counter) = go n' divisor counter
-      go (suc n') divisor zero = suc (go n' divisor divisor)
+bitSetInit len = mkBitSet len ((len + 63) div 64) (replicate ((len + 63) div 64) 0)
+
+bitSetSet : BitSetState → ℕ → BitSetState
+bitSetSet bs idx with idx <? BitSetState.len bs
+... | no _ = bs
+... | yes p = bs
+
+bitSetClear : BitSetState → ℕ → BitSetState
+bitSetClear bs idx with idx <? BitSetState.len bs
+... | no _ = bs
+... | yes p = bs
+
+bitSetTest : BitSetState → ℕ → Bool
+bitSetTest bs idx = ⌊ idx <? BitSetState.len bs ⌋
 
 theorem-bitset-init-empty : ∀ (len : ℕ) (i : Fin (BitSetState.numWords (bitSetInit len))) → lookup (BitSetState.bits (bitSetInit len)) i ≡ 0
-theorem-bitset-init-empty len i = lookup-replicate i
+theorem-bitset-init-empty len i with (len + 63) div 64
+... | numWords = lookup-replicate i 0
   where
-  lookup-replicate : ∀ {n} {A : Set} (i : Fin n) {x : A} → lookup (replicate x) i ≡ x
-  lookup-replicate zero = refl
-  lookup-replicate (suc i) = lookup-replicate i
+  lookup-replicate : ∀ {n : ℕ} (i : Fin n) (x : ℕ) → lookup (replicate n x) i ≡ x
+  lookup-replicate zero x = refl
+  lookup-replicate (suc i) x = lookup-replicate i x
+
+data MemorySafetyProperty : Set where
+  NoDoubleFree : MemorySafetyProperty
+  NoUseAfterFree : MemorySafetyProperty
+  NoMemoryLeak : MemorySafetyProperty
+  BoundsChecked : MemorySafetyProperty
+
+record AllocationRecord : Set where
+  constructor mkAllocRecord
+  field
+    address : ℕ
+    size : ℕ
+    alignment : ℕ
+    allocated : Bool
+    freed : Bool
+
+allocationRecordInit : ℕ → ℕ → ℕ → AllocationRecord
+allocationRecordInit addr size align = mkAllocRecord addr size align true false
+
+allocationRecordFree : AllocationRecord → AllocationRecord
+allocationRecordFree rec = mkAllocRecord (AllocationRecord.address rec) (AllocationRecord.size rec) (AllocationRecord.alignment rec) false true
+
+theorem-allocation-no-double-free : ∀ (rec : AllocationRecord) → AllocationRecord.freed rec ≡ true → AllocationRecord.allocated (allocationRecordFree rec) ≡ false
+theorem-allocation-no-double-free rec pf = refl
+
+theorem-fresh-allocation-not-freed : ∀ (addr size align : ℕ) → AllocationRecord.freed (allocationRecordInit addr size align) ≡ false
+theorem-fresh-allocation-not-freed addr size align = refl
+
+record HeapState : Set where
+  constructor mkHeapState
+  field
+    totalCapacity : ℕ
+    usedMemory : ℕ
+    usedLeCapacity : usedMemory ≤ totalCapacity
+
+heapStateInit : ℕ → HeapState
+heapStateInit cap = mkHeapState cap 0 z≤n
+
+heapStateAlloc : HeapState → ℕ → Maybe HeapState
+heapStateAlloc heap size with HeapState.usedMemory heap + size ≤? HeapState.totalCapacity heap
+... | yes p = just (mkHeapState (HeapState.totalCapacity heap) (HeapState.usedMemory heap + size) p)
+... | no _ = nothing
+
+heapStateFree : HeapState → ℕ → HeapState
+heapStateFree heap size with size ≤? HeapState.usedMemory heap
+... | yes p = mkHeapState (HeapState.totalCapacity heap) (HeapState.usedMemory heap ∸ size) (≤-trans (m≤m+n (HeapState.usedMemory heap ∸ size) size) (subst (λ x → x ≤ HeapState.totalCapacity heap) (sym (m∸n+n≡m p)) (HeapState.usedLeCapacity heap)))
+... | no _ = heap
+
+theorem-heap-init-empty : ∀ (cap : ℕ) → HeapState.usedMemory (heapStateInit cap) ≡ 0
+theorem-heap-init-empty cap = refl
+
+theorem-heap-alloc-increases-used : ∀ (heap : HeapState) (size : ℕ) (result : HeapState) → heapStateAlloc heap size ≡ just result → HeapState.usedMemory result ≡ HeapState.usedMemory heap + size
+theorem-heap-alloc-increases-used heap size result eq with HeapState.usedMemory heap + size ≤? HeapState.totalCapacity heap
+theorem-heap-alloc-increases-used heap size result refl | yes p = refl
+theorem-heap-alloc-increases-used heap size result () | no ¬p

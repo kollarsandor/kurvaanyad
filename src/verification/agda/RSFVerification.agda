@@ -16,6 +16,7 @@ open import Function using (_∘_; id)
 open import Data.Empty using (⊥; ⊥-elim)
 open import Data.Integer using (ℤ; +_; -_)
 open import Data.Rational using (ℚ; mkℚ; _+_; _*_)
+open import Relation.Binary.PropositionalEquality using (module ≡-Reasoning)
 open ≡-Reasoning
 
 record RSFLayerWeights (Dim : ℕ) : Set where

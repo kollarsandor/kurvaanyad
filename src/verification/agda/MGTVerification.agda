@@ -191,8 +191,13 @@ record BPEMerge : Set where
     priority : ℕ
 
 bpe-merge : BPEMerge
+bpe-merge = mkMerge 0 0
+
 bpe-merge-token-id : ℕ
+bpe-merge-token-id = BPEMerge.token-id bpe-merge
+
 bpe-merge-priority : ℕ
+bpe-merge-priority = BPEMerge.priority bpe-merge
 
 apply-bpe-merges : List String → List BPEMerge → List String
 apply-bpe-merges tokens merges = tokens

@@ -9,7 +9,8 @@ open import Data.Vec using (Vec; []; _∷_; lookup; zipWith; replicate; head; ta
 open import Data.Vec.Properties
 open import Data.Fin using (Fin; zero; suc; toℕ; fromℕ<)
 open import Data.Rational as ℚ using (ℚ; _+_; _*_; 0ℚ; 1ℚ)
-open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; cong₂)
+open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; cong₂; module ≡-Reasoning)
+open import Function using (_∘_)
 open ≡-Reasoning
 
 lemma-vec-map-id : ∀ {n : ℕ} {A : Set} (v : Vec A n) → Data.Vec.map (λ x → x) v ≡ v
@@ -17,9 +18,6 @@ lemma-vec-map-id v = Data.Vec.Properties.map-id v
 
 lemma-vec-map-compose : ∀ {n : ℕ} {A B C : Set} (f : B → C) (g : A → B) (v : Vec A n) →
   Data.Vec.map (f ∘ g) v ≡ Data.Vec.map f (Data.Vec.map g v)
-  where
-    _∘_ : {A B C : Set} → (B → C) → (A → B) → (A → C)
-    (f ∘ g) x = f (g x)
 lemma-vec-map-compose f g v = sym (Data.Vec.Properties.map-∘ f g v)
 
 lemma-vec-lookup-replicate : ∀ {n : ℕ} {A : Set} (x : A) (i : Fin n) →
@@ -59,22 +57,22 @@ lemma-vec-map-zipWith-distrib f g [] [] = refl
 lemma-vec-map-zipWith-distrib f g (x ∷ v1) (y ∷ v2) =
   cong (f (g x y) ∷_) (lemma-vec-map-zipWith-distrib f g v1 v2)
 
+foldr-helper : ℕ → (ℚ → ℚ → ℚ) → ℚ → ℚ → ℚ
+foldr-helper zero f z x = z
+foldr-helper (suc n) f z x = f x (foldr-helper n f z x)
+
 lemma-vec-foldr-replicate : ∀ {n : ℕ} (f : ℚ → ℚ → ℚ) (z x : ℚ)
   (left-id : ∀ y → f z y ≡ y) →
   Data.Vec.foldr _ f z (Data.Vec.replicate {n} x) ≡ foldr-helper n f z x
-  where
-    foldr-helper : ℕ → (ℚ → ℚ → ℚ) → ℚ → ℚ → ℚ
-    foldr-helper zero f z x = z
-    foldr-helper (suc n) f z x = f x (foldr-helper n f z x)
 lemma-vec-foldr-replicate {zero} f z x left-id = refl
 lemma-vec-foldr-replicate {suc n} f z x left-id = cong (f x) (lemma-vec-foldr-replicate f z x left-id)
 
+nat-to-rat : ℕ → ℚ
+nat-to-rat zero = 0ℚ
+nat-to-rat (suc n) = 1ℚ ℚ.+ nat-to-rat n
+
 lemma-vec-sum-replicate : ∀ {n : ℕ} (x : ℚ) →
   Data.Vec.foldr _ ℚ._+_ 0ℚ (Data.Vec.replicate {n} x) ≡ nat-to-rat n ℚ.* x
-  where
-    nat-to-rat : ℕ → ℚ
-    nat-to-rat zero = 0ℚ
-    nat-to-rat (suc n) = 1ℚ ℚ.+ nat-to-rat n
 lemma-vec-sum-replicate {zero} x = refl
 lemma-vec-sum-replicate {suc n} x = begin
   x ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ (Data.Vec.replicate x)
@@ -82,10 +80,6 @@ lemma-vec-sum-replicate {suc n} x = begin
   x ℚ.+ (nat-to-rat n ℚ.* x)
     ≡⟨ sym (ℚ.*-distribʳ-+ x 1ℚ (nat-to-rat n)) ⟩
   (1ℚ ℚ.+ nat-to-rat n) ℚ.* x ∎
-  where
-    nat-to-rat : ℕ → ℚ
-    nat-to-rat zero = 0ℚ
-    nat-to-rat (suc n) = 1ℚ ℚ.+ nat-to-rat n
 
 lemma-vec-sum-zipWith-add : ∀ {n : ℕ} (v1 v2 : Vec ℚ n) →
   Data.Vec.foldr _ ℚ._+_ 0ℚ (Data.Vec.zipWith ℚ._+_ v1 v2) ≡
@@ -127,12 +121,12 @@ lemma-vec-sum-scalar-mul k (x ∷ v) = begin
     ≡⟨ sym (ℚ.*-distribˡ-+ k x (Data.Vec.foldr _ ℚ._+_ 0ℚ v)) ⟩
   k ℚ.* (x ℚ.+ Data.Vec.foldr _ ℚ._+_ 0ℚ v) ∎
 
+rat-power : ℚ → ℕ → ℚ
+rat-power x zero = 1ℚ
+rat-power x (suc n) = x ℚ.* rat-power x n
+
 lemma-vec-prod-replicate : ∀ {n : ℕ} (x : ℚ) →
-  Data.Vec.foldr _ ℚ._*_ 1ℚ (Data.Vec.replicate {n} x) ≡ power x n
-  where
-    power : ℚ → ℕ → ℚ
-    power x zero = 1ℚ
-    power x (suc n) = x ℚ.* power x n
+  Data.Vec.foldr _ ℚ._*_ 1ℚ (Data.Vec.replicate {n} x) ≡ rat-power x n
 lemma-vec-prod-replicate {zero} x = refl
 lemma-vec-prod-replicate {suc n} x = cong (x ℚ.*_) (lemma-vec-prod-replicate {n} x)
 

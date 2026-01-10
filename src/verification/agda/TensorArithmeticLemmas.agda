@@ -7,44 +7,46 @@ open import Data.Nat using (ℕ; zero; suc; _+_; _*_; _∸_; _≤_; _<_)
 open import Data.Nat.Properties
 open import Data.Rational as ℚ using (ℚ; mkℚ; _+_; _*_; _-_; 0ℚ; 1ℚ)
 open import Data.Rational.Properties
-open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; cong₂)
+open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; cong₂; module ≡-Reasoning)
 open ≡-Reasoning
 
+open import Data.Rational.Properties as ℚP using (+-identityˡ; +-identityʳ; *-identityˡ; *-identityʳ; *-zeroˡ; *-zeroʳ; +-comm; +-assoc; *-comm; *-assoc; *-distribˡ-+; *-distribʳ-+)
+
 lemma-+-zero-left : ∀ (x : ℚ) → 0ℚ ℚ.+ x ≡ x
-lemma-+-zero-left x = ℚ.+-identityˡ x
+lemma-+-zero-left x = ℚP.+-identityˡ x
 
 lemma-+-zero-right : ∀ (x : ℚ) → x ℚ.+ 0ℚ ≡ x
-lemma-+-zero-right x = ℚ.+-identityʳ x
+lemma-+-zero-right x = ℚP.+-identityʳ x
 
 lemma-*-one-left : ∀ (x : ℚ) → 1ℚ ℚ.* x ≡ x
-lemma-*-one-left x = ℚ.*-identityˡ x
+lemma-*-one-left x = ℚP.*-identityˡ x
 
 lemma-*-one-right : ∀ (x : ℚ) → x ℚ.* 1ℚ ≡ x
-lemma-*-one-right x = ℚ.*-identityʳ x
+lemma-*-one-right x = ℚP.*-identityʳ x
 
 lemma-*-zero-left : ∀ (x : ℚ) → 0ℚ ℚ.* x ≡ 0ℚ
-lemma-*-zero-left x = ℚ.*-zeroˡ x
+lemma-*-zero-left x = ℚP.*-zeroˡ x
 
 lemma-*-zero-right : ∀ (x : ℚ) → x ℚ.* 0ℚ ≡ 0ℚ
-lemma-*-zero-right x = ℚ.*-zeroʳ x
+lemma-*-zero-right x = ℚP.*-zeroʳ x
 
 lemma-+-comm : ∀ (x y : ℚ) → x ℚ.+ y ≡ y ℚ.+ x
-lemma-+-comm x y = ℚ.+-comm x y
+lemma-+-comm x y = ℚP.+-comm x y
 
 lemma-+-assoc : ∀ (x y z : ℚ) → (x ℚ.+ y) ℚ.+ z ≡ x ℚ.+ (y ℚ.+ z)
-lemma-+-assoc x y z = ℚ.+-assoc x y z
+lemma-+-assoc x y z = ℚP.+-assoc x y z
 
 lemma-*-comm : ∀ (x y : ℚ) → x ℚ.* y ≡ y ℚ.* x
-lemma-*-comm x y = ℚ.*-comm x y
+lemma-*-comm x y = ℚP.*-comm x y
 
 lemma-*-assoc : ∀ (x y z : ℚ) → (x ℚ.* y) ℚ.* z ≡ x ℚ.* (y ℚ.* z)
-lemma-*-assoc x y z = ℚ.*-assoc x y z
+lemma-*-assoc x y z = ℚP.*-assoc x y z
 
 lemma-distrib-left : ∀ (x y z : ℚ) → x ℚ.* (y ℚ.+ z) ≡ (x ℚ.* y) ℚ.+ (x ℚ.* z)
-lemma-distrib-left x y z = ℚ.*-distribˡ-+ x y z
+lemma-distrib-left x y z = ℚP.*-distribˡ-+ x y z
 
 lemma-distrib-right : ∀ (x y z : ℚ) → (x ℚ.+ y) ℚ.* z ≡ (x ℚ.* z) ℚ.+ (y ℚ.* z)
-lemma-distrib-right x y z = ℚ.*-distribʳ-+ z x y
+lemma-distrib-right x y z = ℚP.*-distribʳ-+ z x y
 
 lemma-+-cancel-left : ∀ (x y z : ℚ) → x ℚ.+ y ≡ x ℚ.+ z → y ≡ z
 lemma-+-cancel-left x y z prf = ℚ.+-cancelˡ-≡ x prf
