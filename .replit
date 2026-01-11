@@ -49,7 +49,7 @@ mode = "sequential"
 [[workflows.workflow.tasks]]
 task = "shell.exec"
 args = """
-echo \" szia innen irok mert sima izenetet nem tudok mer t pont a kuldes gomb nal tort be a telefonom lep ernyoje.. minden almappába mindeb fájlt minden egyes karaktert VALÓBAN elolvasol és feldolgozol elsőtől az utolsóig és és keszites egy JEAD.me fajlt amibe minden egyes fájlról egyesével egy 15 mondat/fajl pontos describeit írsz""  \""""
+echo \" szia innen irok mert sima izenetet nem tudok mer t pont a kuldes gomb nal tort be a telefonom lep ernyoje.. minden almappába mindeb fájlt minden egyes karaktert VALÓBAN elolvasol és feldolgozol elsőtől az utolsóig és és keszites egy JEAD.me fajlt amibe minden egyes fájlról egyesével egy 15 mondat/fajl pontos describeit írsz de nind a ~150 fajlt egyesevel megirod bele nen csaj anennyit te elegnek gonolsz""  \""""
 
 [[workflows.workflow]]
 name = "javit"
