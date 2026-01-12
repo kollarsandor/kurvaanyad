@@ -4,7 +4,7 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 import modal
 
@@ -282,6 +282,8 @@ def list_models() -> Dict[str, Any]:
 
     def _ts(x: Dict[str, Any]) -> float:
         t = x.get("timestamp")
+        if t is None:
+            return 0.0
         try:
             return float(t)
         except Exception:
