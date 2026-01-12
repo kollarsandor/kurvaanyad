@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List
 
-import modal
+import modal  # type: ignore[import-not-found]
 
 app = modal.App("jaide-v40-training")
 
@@ -328,7 +328,7 @@ def main(
     print(f"  Gradient Clip: {gradient_clip}")
     print("=" * 70)
 
-    result = train_jaide_rsf.remote(
+    result = train_jaide_rsf.remote(  # type: ignore[attr-defined]
         epochs=epochs,
         batch_size=batch_size,
         learning_rate=learning_rate,
@@ -368,7 +368,7 @@ def main(
 
     if result.get("status") == "completed":
         print("\nListing all trained models...")
-        models_info = list_models.remote()
+        models_info = list_models.remote()  # type: ignore[attr-defined]
         models_list = models_info.get("models") or []
         print(f"\nAvailable models: {len(models_list)}")
         for model in models_list[:5]:
