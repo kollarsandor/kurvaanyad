@@ -39,6 +39,18 @@ scripts/
 
 ## Recent Changes
 
+### 2026-01-15 - Generative Text Implementation
+**Replaced hardcoded REPL responses with actual model-based generation**
+
+- Added Projection struct with Xavier-initialized weights/bias for vocab logits
+- Implemented token-by-token generation using RSF.forward + projection softmax
+- Generation uses context windowing (last `dim` tokens) to handle long inputs
+- Training now updates projection weights via softmax cross-entropy gradient
+- Training also updates RSF last-layer weights via backpropagated hidden gradient
+- Both RSF and projection weights are saved after training and loaded in REPL
+- Removed old retrieval-based approach (SSI+Ranker+KnowledgeBase in REPL)
+- Note: Training uses simplified backprop (projection + RSF last layer only, not full backprop through all RSF layers)
+
 ### 2026-01-11 - JEAD.md Complete Documentation
 **Comprehensive documentation file with 162 entries, each with exactly 15 sentences**
 

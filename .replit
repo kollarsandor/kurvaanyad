@@ -22,26 +22,6 @@ expertMode = true
 runButton = "Project"
 
 [[workflows.workflow]]
-name = "Project"
-mode = "parallel"
-author = "agent"
-
-[[workflows.workflow.tasks]]
-task = "workflow.run"
-args = "Run Describer"
-
-[[workflows.workflow]]
-name = "Run Describer"
-author = "agent"
-
-[[workflows.workflow.tasks]]
-task = "shell.exec"
-args = "python main.py --progress"
-
-[workflows.workflow.metadata]
-outputType = "console"
-
-[[workflows.workflow]]
 name = "Message Workflow"
 author = 50311705
 mode = "sequential"
@@ -60,3 +40,23 @@ mode = "sequential"
 task = "shell.exec"
 args = """
 echo \" szia innen irok mert sima izenetet nem tudok mer t pont a kuldes gomb nal tort be a telefonom lep ernyoje..oké akkor az összes fajlt teljesség igényével kijavítod elsotol utolso karakterig mindent ne írj semmi mást csak a teljes fájlokat es kommentek nem lehetnek benne! mindent zig futhark viper clash circom c izabelle thy python stb mindent soha semmi egyszerusitett mock placeholder dummy szimulalt fake szart nem engedelyezek es teljes fájl roviditetlen production ready kód nem lehet trancutted nem lehet olyan hogy …és hasonlóan 50 xy nem lehet dummy to do sorry hiányosság minden fájl teljes kódját egyesével fájkba írod semmi mást nem írsz ezen kívűl utána ellenőrzöd minden fájlt teljesen átolvasol és ha találsz hibát javítod és ezt újra és újra addig amíg minden egyes fájl nem lesz 100% ban hibátlan fhu de mind 250 hibat javitsd egyben ne keljen mar 100 ujra kernem hogy folytasd oke es folytasd az összes többi fákl al""  \""""
+
+[[workflows.workflow]]
+name = "Project"
+mode = "parallel"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "JAIDE"
+
+[[workflows.workflow]]
+name = "JAIDE"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "zig build run -- repl"
+
+[workflows.workflow.metadata]
+outputType = "console"
