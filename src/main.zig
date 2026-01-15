@@ -652,6 +652,12 @@ fn runTraining(allocator: std.mem.Allocator, config: *const Config) !void {
     var ranker = try Ranker.init(allocator, MainConfig.RANKER_NGRAM_SIZE, MainConfig.RANKER_LSH_TABLES, MainConfig.RANKER_SEED);
     defer ranker.deinit();
 
+    const vocab_size = mgt.vocabSize();
+    var proj = try Projection.init(allocator, dim * 2, vocab_size);
+    defer proj.deinit();
+
+    try stdout.print("Projection layer: hidden_dim={d}, vocab_size={d}\n", .{ dim * 2, vocab_size });
+
     var samples: []TrainingSample = undefined;
     
     if (config.dataset_path) |dataset_path| {
@@ -701,24 +707,108 @@ fn runTraining(allocator: std.mem.Allocator, config: *const Config) !void {
 
             try gradients.fill(0.0);
 
+            var logits = try allocator.alloc(f32, vocab_size);
+            defer allocator.free(logits);
+
+            var probs = try allocator.alloc(f32, vocab_size);
+            defer allocator.free(probs);
+
             var batch_loss: f64 = 0.0;
             for (batch) |sample| {
-                try createEmbeddingInPlace(&input, sample.tokens, mgt.vocabSize(), dim);
+                if (sample.tokens.len < 2) continue;
+
+                const context_len = @min(sample.tokens.len - 1, dim);
+                try createEmbeddingInPlace(&input, sample.tokens[0..context_len], mgt.vocabSize(), dim);
                 try rsf.forward(&input);
 
-                var sum: f64 = 0.0;
-                var data_idx: usize = 0;
-                while (data_idx < input.data.len) : (data_idx += 1) {
-                    const v = input.data[data_idx];
-                    if (!std.math.isNan(v) and !std.math.isInf(v)) {
-                        sum += @as(f64, v);
-                        if (data_idx < gradients.data.len) {
-                            gradients.data[data_idx] += v * 0.01;
+                proj.forward(&input, logits);
+
+                const target_token = sample.tokens[context_len];
+                var max_logit: f32 = logits[0];
+                for (logits) |l| {
+                    if (l > max_logit) max_logit = l;
+                }
+
+                var sum_exp: f64 = 0.0;
+                var li: usize = 0;
+                while (li < logits.len) : (li += 1) {
+                    const exp_val = @exp(@as(f64, logits[li] - max_logit));
+                    probs[li] = @floatCast(exp_val);
+                    sum_exp += exp_val;
+                }
+
+                li = 0;
+                while (li < probs.len) : (li += 1) {
+                    probs[li] /= @floatCast(sum_exp);
+                }
+
+                const target_idx = @min(@as(usize, target_token), logits.len - 1);
+                const log_prob = @as(f64, logits[target_idx] - max_logit) - @log(sum_exp);
+                batch_loss -= log_prob;
+
+                probs[target_idx] -= 1.0;
+
+                const lr: f32 = config.learning_rate;
+                const h_dim = @min(input.data.len, proj.hidden_dim);
+                var vi: usize = 0;
+                while (vi < vocab_size) : (vi += 1) {
+                    const grad_v = probs[vi];
+                    proj.bias.data[vi] -= lr * grad_v;
+
+                    var hi: usize = 0;
+                    while (hi < h_dim) : (hi += 1) {
+                        const w_idx = hi * vocab_size + vi;
+                        if (w_idx < proj.weights.data.len) {
+                            proj.weights.data[w_idx] -= lr * grad_v * input.data[hi];
                         }
                     }
                 }
-                const avg = sum / @as(f64, @floatFromInt(@max(input.data.len, 1)));
-                batch_loss += avg * avg;
+
+                var hidden_grad = try allocator.alloc(f32, h_dim);
+                defer allocator.free(hidden_grad);
+                @memset(hidden_grad, 0.0);
+
+                vi = 0;
+                while (vi < vocab_size) : (vi += 1) {
+                    var hi: usize = 0;
+                    while (hi < h_dim) : (hi += 1) {
+                        const w_idx = hi * vocab_size + vi;
+                        if (w_idx < proj.weights.data.len) {
+                            hidden_grad[hi] += probs[vi] * proj.weights.data[w_idx];
+                        }
+                    }
+                }
+
+                if (rsf.layers.len > 0) {
+                    const last_layer = &rsf.layers[rsf.layers.len - 1];
+                    const layer_dim = last_layer.dim;
+                    const rsf_lr = lr * 0.1;
+
+                    var di: usize = 0;
+                    while (di < layer_dim) : (di += 1) {
+                        const grad_d = if (di < hidden_grad.len) hidden_grad[di] else 0.0;
+                        const input_d = if (di < input.data.len) input.data[di] else 0.0;
+
+                        if (di < last_layer.s_bias.data.len) {
+                            last_layer.s_bias.data[di] -= rsf_lr * grad_d;
+                        }
+                        if (di < last_layer.t_bias.data.len) {
+                            last_layer.t_bias.data[di] -= rsf_lr * grad_d;
+                        }
+
+                        var dj: usize = 0;
+                        while (dj < layer_dim) : (dj += 1) {
+                            const input_j = if (dj < input.data.len) input.data[dj] else 0.0;
+                            const w_idx = di * layer_dim + dj;
+                            if (w_idx < last_layer.s_weight.data.len) {
+                                last_layer.s_weight.data[w_idx] -= rsf_lr * grad_d * input_j;
+                            }
+                            if (w_idx < last_layer.t_weight.data.len) {
+                                last_layer.t_weight.data[w_idx] -= rsf_lr * grad_d * input_d;
+                            }
+                        }
+                    }
+                }
             }
 
             try optimizer.update(&gradients, &params, config.learning_rate);
@@ -732,6 +822,11 @@ fn runTraining(allocator: std.mem.Allocator, config: *const Config) !void {
     }
 
     try saveModels(allocator, &rsf, &mgt, &optimizer, &ranker, config.models_dir);
+
+    const proj_path = try std.fmt.allocPrint(allocator, "{s}/projection.bin", .{config.models_dir});
+    defer allocator.free(proj_path);
+    try proj.save(proj_path);
+
     try stdout.writeAll("Training complete. Models saved.\n");
 }
 
@@ -1168,61 +1263,247 @@ const KnowledgeBase = struct {
 
 var global_kb: ?*KnowledgeBase = null;
 
-fn runInteractiveREPL(allocator: std.mem.Allocator, mgt: *MGT, ssi: *SSI, ranker: *Ranker, config: *const Config) !void {
+const Projection = struct {
+    weights: Tensor,
+    bias: Tensor,
+    hidden_dim: usize,
+    vocab_size: usize,
+    allocator: std.mem.Allocator,
+
+    pub fn init(alloc: std.mem.Allocator, hidden_dim: usize, vocab_sz: usize) !Projection {
+        const fan_in = @as(f32, @floatFromInt(hidden_dim));
+        const fan_out = @as(f32, @floatFromInt(vocab_sz));
+        const xavier_std = std.math.sqrt(2.0 / (fan_in + fan_out));
+
+        var weights = try Tensor.randomUniform(alloc, &.{ hidden_dim, vocab_sz }, -xavier_std, xavier_std, 12345);
+        errdefer weights.deinit();
+
+        var bias = try Tensor.zeros(alloc, &.{vocab_sz});
+        errdefer bias.deinit();
+
+        return Projection{
+            .weights = weights,
+            .bias = bias,
+            .hidden_dim = hidden_dim,
+            .vocab_size = vocab_sz,
+            .allocator = alloc,
+        };
+    }
+
+    pub fn deinit(self: *Projection) void {
+        self.weights.deinit();
+        self.bias.deinit();
+    }
+
+    pub fn forward(self: *const Projection, hidden: *const Tensor, output: []f32) void {
+        const h_dim = @min(hidden.data.len, self.hidden_dim);
+        var v: usize = 0;
+        while (v < output.len) : (v += 1) {
+            var sum: f32 = self.bias.data[v];
+            var h: usize = 0;
+            while (h < h_dim) : (h += 1) {
+                const w_idx = h * self.vocab_size + v;
+                if (w_idx < self.weights.data.len) {
+                    sum += hidden.data[h] * self.weights.data[w_idx];
+                }
+            }
+            output[v] = sum;
+        }
+    }
+
+    pub fn save(self: *const Projection, path: []const u8) !void {
+        const file = try std.fs.cwd().createFile(path, .{});
+        defer file.close();
+        const writer = file.writer();
+
+        try writer.writeInt(u32, 0x4A50524A, .Little);
+        try writer.writeInt(u32, 1, .Little);
+        try writer.writeInt(u64, @as(u64, @intCast(self.hidden_dim)), .Little);
+        try writer.writeInt(u64, @as(u64, @intCast(self.vocab_size)), .Little);
+
+        for (self.weights.data) |w| {
+            try writer.writeInt(u32, @as(u32, @bitCast(w)), .Little);
+        }
+        for (self.bias.data) |b| {
+            try writer.writeInt(u32, @as(u32, @bitCast(b)), .Little);
+        }
+    }
+
+    pub fn load(alloc: std.mem.Allocator, path: []const u8) !Projection {
+        const file = std.fs.cwd().openFile(path, .{}) catch return error.FileNotFound;
+        defer file.close();
+        const reader = file.reader();
+
+        const magic = try reader.readInt(u32, .Little);
+        if (magic != 0x4A50524A) return error.InvalidFormat;
+        _ = try reader.readInt(u32, .Little);
+
+        const hidden_dim = @as(usize, @intCast(try reader.readInt(u64, .Little)));
+        const vocab_sz = @as(usize, @intCast(try reader.readInt(u64, .Little)));
+
+        const w_size = hidden_dim * vocab_sz;
+        var weights = try Tensor.init(alloc, &.{ hidden_dim, vocab_sz });
+        errdefer weights.deinit();
+
+        var wi: usize = 0;
+        while (wi < w_size) : (wi += 1) {
+            const bits = try reader.readInt(u32, .Little);
+            weights.data[wi] = @as(f32, @bitCast(bits));
+        }
+
+        var bias = try Tensor.init(alloc, &.{vocab_sz});
+        errdefer bias.deinit();
+
+        var bi: usize = 0;
+        while (bi < vocab_sz) : (bi += 1) {
+            const bits = try reader.readInt(u32, .Little);
+            bias.data[bi] = @as(f32, @bitCast(bits));
+        }
+
+        return Projection{
+            .weights = weights,
+            .bias = bias,
+            .hidden_dim = hidden_dim,
+            .vocab_size = vocab_sz,
+            .allocator = alloc,
+        };
+    }
+};
+
+fn loadRSFWeights(rsf: *RSF, path: []const u8) !void {
+    const file = std.fs.cwd().openFile(path, .{}) catch return error.FileNotFound;
+    defer file.close();
+    const reader = file.reader();
+
+    const magic = try reader.readInt(u32, .Little);
+    if (magic != MainConfig.FILE_MAGIC_RSF) return error.InvalidFormat;
+    _ = try reader.readInt(u32, .Little);
+
+    const num_layers = @as(usize, @intCast(try reader.readInt(u64, .Little)));
+    const dim = @as(usize, @intCast(try reader.readInt(u64, .Little)));
+
+    if (num_layers != rsf.num_layers or dim != rsf.dim) return error.DimensionMismatch;
+
+    var l: usize = 0;
+    while (l < num_layers) : (l += 1) {
+        const layer = &rsf.layers[l];
+        var wi: usize = 0;
+        while (wi < layer.s_weight.data.len) : (wi += 1) {
+            const bits = try reader.readInt(u32, .Little);
+            layer.s_weight.data[wi] = @as(f32, @bitCast(bits));
+        }
+        wi = 0;
+        while (wi < layer.t_weight.data.len) : (wi += 1) {
+            const bits = try reader.readInt(u32, .Little);
+            layer.t_weight.data[wi] = @as(f32, @bitCast(bits));
+        }
+        wi = 0;
+        while (wi < layer.s_bias.data.len) : (wi += 1) {
+            const bits = try reader.readInt(u32, .Little);
+            layer.s_bias.data[wi] = @as(f32, @bitCast(bits));
+        }
+        wi = 0;
+        while (wi < layer.t_bias.data.len) : (wi += 1) {
+            const bits = try reader.readInt(u32, .Little);
+            layer.t_bias.data[wi] = @as(f32, @bitCast(bits));
+        }
+    }
+}
+
+fn softmaxArgmax(logits: []f32) u32 {
+    if (logits.len == 0) return 0;
+    var max_val: f32 = logits[0];
+    var max_idx: u32 = 0;
+    var i: usize = 1;
+    while (i < logits.len) : (i += 1) {
+        if (logits[i] > max_val) {
+            max_val = logits[i];
+            max_idx = @as(u32, @intCast(i));
+        }
+    }
+    return max_idx;
+}
+
+fn generateText(allocator: std.mem.Allocator, rsf: *RSF, proj: *const Projection, mgt: *MGT, prompt_tokens: []const u32, max_len: usize, config: *const Config) ![]u8 {
+    const dim = config.embedding_dim;
+    const tensor_dim = std.math.mul(usize, dim, 2) catch return error.Overflow;
+
+    var input = try Tensor.init(allocator, &.{ 1, tensor_dim });
+    defer input.deinit();
+
+    var generated = std.ArrayList(u32).init(allocator);
+    defer generated.deinit();
+
+    for (prompt_tokens) |t| {
+        try generated.append(t);
+    }
+
+    var logits = try allocator.alloc(f32, proj.vocab_size);
+    defer allocator.free(logits);
+
+    var step: usize = 0;
+    while (step < max_len) : (step += 1) {
+        const context_start = if (generated.items.len > dim) generated.items.len - dim else 0;
+        const context = generated.items[context_start..];
+        try createEmbeddingInPlace(&input, context, mgt.vocabSize(), dim);
+        try rsf.forward(&input);
+
+        proj.forward(&input, logits);
+        const next_token = softmaxArgmax(logits);
+
+        if (next_token == 0) break;
+        try generated.append(next_token);
+    }
+
+    var output = std.ArrayList(u8).init(allocator);
+    errdefer output.deinit();
+
+    try mgt.decode(generated.items, &output);
+    return output.toOwnedSlice();
+}
+
+fn runInteractiveREPL(allocator: std.mem.Allocator, mgt: *MGT, _: *SSI, _: *Ranker, config: *const Config) !void {
+
     const stdout_file = std.io.getStdOut();
     const stdout = stdout_file.writer();
     const stdin = std.io.getStdIn().reader();
 
-    var kb = KnowledgeBase.init(allocator);
-    defer kb.deinit();
+    const dim = config.embedding_dim;
+    const layers = config.rsf_layers;
+    const vocab_size = mgt.vocabSize();
 
-    const kb_paths = [_][]const u8{
-        "./data/knowledge_base.txt",
-        "data/knowledge_base.txt",
-        "/home/runner/workspace/data/knowledge_base.txt",
+    var rsf = RSF.init(allocator, dim, layers) catch |err| {
+        try stdout.print("Failed to initialize RSF: {any}\n", .{err});
+        return err;
     };
+    defer rsf.deinit();
 
-    var loaded: usize = 0;
-    for (kb_paths) |path| {
-        loaded = kb.loadFromFile(path) catch 0;
-        if (loaded > 0) break;
-    }
+    var proj = Projection.init(allocator, dim * 2, vocab_size) catch |err| {
+        try stdout.print("Failed to initialize projection: {any}\n", .{err});
+        return err;
+    };
+    defer proj.deinit();
 
-    if (loaded == 0) {
-        const fallback = [_][]const u8{
-            "A mesterseges intelligencia a jovo kulcsa.",
-            "Az adattudomany es gepi tanulas osszekapcsolodik.",
-            "A neuralis halozatok komplex mintakat ismernek fel.",
-            "Az automatizalas noveli a termelekenyseget.",
-            "A kvantumszamitogepek uj lehetosegeket nyitnak.",
-        };
-        for (fallback) |text| {
-            const copy = allocator.dupe(u8, text) catch continue;
-            kb.entries.append(copy) catch {
-                allocator.free(copy);
-                continue;
-            };
-            loaded += 1;
+    const rsf_path = try std.fmt.allocPrint(allocator, "{s}/rsf_trained.bin", .{config.models_dir});
+    defer allocator.free(rsf_path);
+    const proj_path = try std.fmt.allocPrint(allocator, "{s}/projection.bin", .{config.models_dir});
+    defer allocator.free(proj_path);
+
+    var model_loaded = false;
+    if (loadRSFWeights(&rsf, rsf_path)) {
+        if (Projection.load(allocator, proj_path)) |loaded_proj| {
+            proj.deinit();
+            proj = loaded_proj;
+            model_loaded = true;
+            try stdout.writeAll("Trained model loaded. Using generative mode.\n");
+        } else |_| {
+            try stdout.writeAll("WARNING: No projection weights found. Using random init.\n");
         }
+    } else |_| {
+        try stdout.writeAll("WARNING: No trained RSF model found. Using random init.\n");
     }
 
-    global_kb = &kb;
-
-    var sample_idx: usize = 0;
-    while (sample_idx < kb.entries.items.len) : (sample_idx += 1) {
-        var tokens = std.ArrayList(u32).init(allocator);
-        defer tokens.deinit();
-
-        const text = kb.entries.items[sample_idx];
-        mgt.encode(text, &tokens) catch continue;
-
-        if (tokens.items.len > 0) {
-            const is_anchor = (sample_idx % MainConfig.ANCHOR_MODULO == 0);
-            ssi.addSequence(tokens.items, @as(u64, @intCast(sample_idx)), is_anchor) catch continue;
-        }
-    }
-
-    try stdout.print("LOADED {d} entries\n", .{kb.entries.items.len});
+    try stdout.print("Model: dim={d}, layers={d}, vocab={d}\n", .{ dim, layers, vocab_size });
     try stdout.writeAll("READY\n");
     
 
@@ -1259,12 +1540,11 @@ fn runInteractiveREPL(allocator: std.mem.Allocator, mgt: *MGT, ssi: *SSI, ranker
         }
 
         if (std.mem.eql(u8, input, "status")) {
-            const stats = ssi.stats();
-            try stdout.print("SSI: {d} nodes, {d} leaves | MGT vocab: {d} | Ranker ngrams: {d}\n", .{
-                stats.nodes,
-                stats.leaves,
-                mgt.vocabSize(),
-                ranker.ngram_weights.len,
+            try stdout.print("Model: dim={d}, layers={d}, vocab={d} | Loaded: {s}\n", .{
+                dim,
+                layers,
+                vocab_size,
+                if (model_loaded) "yes" else "no",
             });
             continue;
         }
@@ -1274,58 +1554,24 @@ fn runInteractiveREPL(allocator: std.mem.Allocator, mgt: *MGT, ssi: *SSI, ranker
 
         mgt.encode(input, &query_tokens) catch |err| {
             try stdout.print("Tokenization error: {any}\n", .{err});
-            
             continue;
         };
 
         if (query_tokens.items.len == 0) {
             try stdout.writeAll("Empty query after tokenization.\n");
-            
             continue;
         }
 
-        const segments = ssi.retrieveTopK(query_tokens.items, config.top_k, allocator) catch |err| {
-            try stdout.print("Retrieval error: {any}\n", .{err});
-            
+        const response = generateText(allocator, &rsf, &proj, mgt, query_tokens.items, config.sequence_length, config) catch |err| {
+            try stdout.print("Generation error: {any}\n", .{err});
             continue;
         };
-        defer {
-            for (segments) |*seg| {
-                var s = seg.*;
-                s.deinit(allocator);
-            }
-            allocator.free(segments);
-        }
+        defer allocator.free(response);
 
-        if (segments.len == 0) {
-            try stdout.writeAll("No matching segments found. Query indexed for future reference.\n");
-            const stats = ssi.stats();
-            ssi.addSequence(query_tokens.items, @as(u64, @intCast(stats.nodes)), false) catch continue;
-            continue;
-        }
-
-        ranker.rankCandidates(segments, ssi, allocator) catch |err| {
-            try stdout.print("Ranking error: {any}\n", .{err});
-            continue;
-        };
-
-        const best = segments[0];
-        const doc_idx = best.position;
-
-        if (global_kb) |kb_ptr| {
-            if (kb_ptr.getEntry(@as(usize, @intCast(doc_idx)))) |original_text| {
-                try stdout.print("{s}\n", .{original_text});
-            } else {
-                var decoded_list = std.ArrayList(u8).init(allocator);
-                defer decoded_list.deinit();
-                mgt.decode(best.tokens, &decoded_list) catch {
-                    try stdout.print("Match found. Score: {d:.4}\n", .{best.score});
-                    continue;
-                };
-                try stdout.print("{s}\n", .{decoded_list.items});
-            }
+        if (response.len > 0) {
+            try stdout.print("{s}\n", .{response});
         } else {
-            try stdout.print("Relevance score: {d:.4} | Tokens: {d}\n", .{best.score, best.tokens.len});
+            try stdout.writeAll("(no response generated)\n");
         }
     }
 }

@@ -1,0 +1,320 @@
+•	fuzz_tensor.zig:2: Tensor import közvetlen relatív útvonalról (../src/...) → build rendszer/layout változásnál azonnal törik, nincs package/module boundary
+•	fuzz_tensor.zig:2: Tensor típus “fuzz”-olása valójában nem a Tensor API-t teszteli (nincs Tensor művelet hívás) → a fájl neve/célja félrevezető, coverage ≈ 0 a tényleges Tensor logikára
+•	fuzz_tensor.zig:3: types import teljesen unused → compile error (unused import)
+•	fuzz_tensor.zig:11-13: seed konstans a configban, CLI/env felülbírálás nélkül → ugyanaz a futás mindig, nincs fuzz diverzitás
+•	fuzz_tensor.zig:29: rank fixen 1..max → nem tesztelsz “edge” rankokat (0-dim tensor, ha támogatott), és a rank eloszlása torz
+•	fuzz_tensor.zig:34-35: shape.append(dim) try-jal → OOM esetén az egész program abortál (nem “failed_ops”), a fuzz-run megszakad
+•	fuzz_tensor.zig:36: total_elements *= dim overflow-check nélkül → usize túlcsordulás után a total_elements > 1024*1024 guard értelmét veszti
+•	fuzz_tensor.zig:40-42: if (total_elements > 1024 * 1024) continue; → a skip nem számítódik se sikernek se hibának, torz statisztika
+•	fuzz_tensor.zig:44-48: Tensor.init(... ) catch { failed_ops += 1; continue; } → a hiba okát (OOM vs invariáns vs internal error) eldobod, nincs triage
+•	fuzz_tensor.zig:51-53: random adat csak [-1,1) → nem tesztelsz NaN/Inf/subnormal/±0 inputokat, amik a numerikus bugok fő forrásai
+•	fuzz_tensor.zig:55: operation 0..3 → semmilyen Tensor-specifikus művelet nincs, csak aggregálás/skalázás egy nyers buffer felett
+•	fuzz_tensor.zig:57-89: “oracle” hiányzik → nem ellenőrzöl invariánsokat (shape, stride, bounds, determinisztika), csak azt, hogy egy float nem NaN/Inf
+•	fuzz_tensor.zig:79: @sqrt(sum_sq) → sum_sq overflow/Inf esetén NaN/Inf keletkezhet, de nem logolod a bemeneti állapotot (melyik dim/seed/shape)
+•	fuzz_tensor.zig:83-89: case 3 “result” = scale, és csak ezt validálod → a ténylegesen módosított tensor tartalmát nem validálod (ha ott keletkezik NaN/Inf, nem látod)
+•	fuzz_tensor.zig:91-100: std.debug.print ciklusban → fuzz throughput brutálisan romlik, log flood, CI-ben flake
+•	fuzz_ssi.zig:12-15: fix seed → determinisztikus, coverage szegény
+•	fuzz_ssi.zig:31-38: dokumentumokat []u32-ként tárolod meta nélkül (doc id, anchor positions) → visszakereshetőség/hibarepro nehéz
+•	fuzz_ssi.zig:47: tokens = try allocator.alloc(u32, num_tokens); → OOM esetén az egész futás abortál (nem “failed_ops”), fuzz-run megszakad
+•	fuzz_ssi.zig:50-52: rand.int(u32) % 50000 → modulo-bias, nem egyenletes tokeneloszlás, ráadásul magic number
+•	fuzz_ssi.zig:54: position = @as(u64, i) → “position” nem a dokumentumon belüli pozíció, hanem iteráció-szám; SSI-nek félrevezető input (lyukas/ugró pozíciók)
+•	fuzz_ssi.zig:57-61: addSequence hiba esetén csak számláló nő → hiba típusa elveszik, nem tudod megmondani invariáns-sértés vs OOM vs internal
+•	fuzz_ssi.zig:64-65: documents.append(tokens) csak sikeres add után → ok, de nincs garantálva, hogy SSI deep-copy-t csinál; ha SSI referenciát tart és te később mégis felszabadítanád máshol, UAF kockázat (lifetime szerződés nincs dokumentálva)
+•	fuzz_ssi.zig:69-75: query buffer try allocator.alloc → OOM esetén abort, nem fuzz-szerű továbbfutás
+•	fuzz_ssi.zig:76: retrieveTopK(query, 10, allocator) → erős feltételezés a signature-ről + ownershipről; ha a függvény nem “owned slice”-ot ad vissza ugyanebből az allocatorból, akkor a free(results) hibás
+•	fuzz_ssi.zig:80-86: for (results) |*result| result.deinit(allocator); allocator.free(results); → feltételezi, hogy minden result deinitelhető és a results slice owned; ha bármelyik eltér, double-free/invalid-free
+•	fuzz_ssi.zig:90-92: ha nincs dokumentum, failed_ops += 1 → nem hiba, csak nincs mit queryzni; statisztika torz
+•	fuzz_ssi.zig:110-115: total_tokens += doc.len overflow-check nélkül → nagy futásnál hamis szám
+•	fuzz_memory.zig:2: Memory import unused → compile error (unused import)
+•	fuzz_memory.zig:2: a “Memory allocation system” fuzz valójában a sima allocator-t használja, a Memory modul API-ját nem → a teszt célja félrevezető
+•	fuzz_memory.zig:10-13: fix seed = 0 → determinisztikus, coverage szegény
+•	fuzz_memory.zig:26-33: allocations.append try-jal → OOM esetén abort, nem “failed_allocs”
+•	fuzz_memory.zig:40: alignment = 1 << rand(0..6) → csak 1..64 align; nem tesztelsz nagy align-t (256/4096), ami tipikus allocator edge-case
+•	fuzz_memory.zig:42: @as(u8, @truncate(rand.int(u8))) → redundáns/rossz mintázat (u8 → truncate u8), stílus + potenciális Zig verziófüggő figyelmeztetés
+•	fuzz_memory.zig:58-65: free ág nem számolja a “no-op” esetet (ha nincs allocation) sem sikernek sem hibának → torz metrikák
+•	fuzz_memory.zig:73-84: “completed successfully” üzenet akkor is, ha failed_allocs magas → félrevezető eredményjelentés
+•	fuzz_memory.zig:86-94: “MemoryLeak” hibával kilépsz, miközben a defer blokk felszabadítja a memóriát → a report logikailag hamis (nem leak-detektor)
+•	constraints.pcf:1-2: PCF + SDC/Tcl keverék (create_clock, get_ports) → toolchain nem fogja értelmezni (format mismatch)
+•	constraints.pcf:4: set_io -pullup yes rst_n → hiányzik a pin, szintaktikai hiba
+•	constraints.pcf:200-204: set_io -drive 12 ... sorok pin nélkül → szintaktikai hiba, a drive beállítás nem alkalmazható
+•	constraints.pcf:205-213: set_input_delay/set_output_delay + get_ports → nem PCF parancsok
+•	constraints.pcf:214-217: set_multicycle_path + get_pins → nem PCF parancsok, és a get_pins arbiter_*/mem_* nonszensz ilyen kontextusban
+•	constraints.pcf:205: [get_ports axi_*] → még SDC-ben is rossz irány: axi_* tartalmaz outputokat és inputokat vegyesen (ready/valid/data), így a delay constraint hibás
+•	constraints.pcf:206: [get_ports mem_rdata*] → portnév pattern valószínűleg nem egyezik (bus slice névkonvenció), constraint no-op lehet
+•	constraints.pcf:1-223: nincs IO standard/slew/drive/pull beállítás konzisztensen → elektromos/timing karakterizálás hiányos
+•	run_profiling.sh:42: SKIP_REGRESSION=0 deklarálva, de sehol nincs használva → dead config
+•	run_profiling.sh:47-53: check_command “not found” esetén warning, de a későbbi lépések nem mindig guard-oltak (pl. flamegraph pipeline) → fél-setup esetén hard fail
+•	run_profiling.sh:96: perf record ... 2>&1 | tee ... → a perf saját bináris stdout/stderr-jét összekevered a perf üzeneteivel; log nehezen elemezhető
+•	run_profiling.sh:104-105: perf script | stackcollapse-perf.pl | flamegraph.pl > flamegraph.svg 2>&1 → stderr is belemegy az SVG-be, bármilyen warning esetén korrupt SVG
+•	run_profiling.sh:129-135: ms_print futtatás előzetes check nélkül → ha nincs, a script set -e miatt megáll
+•	run_profiling.sh:143-149: valgrind ... --log-file=memcheck.log ... | tee memcheck_run.log → dupla log (memcheck.log és memcheck_run.log) különböző tartalommal; a parse a memcheck.log-ot nézi, a user meg a tee outputot
+•	run_profiling.sh:146: grep -c "definitely lost" → 0 byte “definitely lost” sor is számolódik, így hamis leak riasztás lehet
+•	run_profiling.sh:173-176: heaptrack analyze "$HEAPTRACK_OUT"* → wildcard több fájlra is kiterjedhet / no-match literal átadása; nondeterminisztikus vagy hibás analyze
+•	run_profiling.sh:189-210: baseline “regression detection” valójában nincs implementálva (csak manual) → a script túl nagy biztonságérzetet sugall
+•	run_profiling.sh:216-226: “Stress Test Execution” csak zig build stress → nem futtatja a stress binárist, a SUCCESS grep félrevezető
+•	run_profiling.sh:246-252: SUMMARY “View flamegraph: open …” → open macOS-specifikus, Linux/CI környezetben hibás
+•	profile_edge_fractal.sh:1: üres sor a shebang előtt → közvetlen futtatásnál rossz interpreter választás kockázata
+•	profile_edge_fractal.sh:19: cd "$PROJECT_ROOT/src" hardcode → ha nincs src/ vagy máshol van a main, azonnal törik
+•	profile_edge_fractal.sh:22-26: zig build-exe main.zig megkerüli a build rendszert → dependency/flag drift, nem reproducible
+•	profile_edge_fractal.sh:23-24: -O ReleaseFast -fstrip profilozáshoz rossz (inlining/strip miatt stack és szimbólumok elvesznek)
+•	profile_edge_fractal.sh:35: “simulated via CPU usage” szöveg ellentmond a tényleges perf stat power/energy-*-nek → félrevezető report
+•	profile_edge_fractal.sh:39: ... | tee power.log || echo ... → ha a perf fail, az echo csak stdout-ra megy, a power.log ettől még létezhet/üres és a SUMMARY mégis hivatkozik rá
+•	profile_edge_fractal.sh:46: grep -E "ESSO.*temperature|reheat" → rossz precedencia; a reheat ESSO nélkül is matchel, nem azt szűröd, amit állítasz
+•	profile_edge_fractal.sh:46: ... > esso_params.txt || echo "No ESSO..." → “No ESSO…” nem kerül a fájlba, csak stdout-ra
+•	synthesis.tcl:1: felesleges üres sor → stílus + batch parser érzékenység
+•	synthesis.tcl:23: read_verilog -rtl ... → nincs file-existence check, hiányzó RTL-nél az egész flow borul
+•	synthesis.tcl:25-29: current_design/link az elaborate előtt → tipikusan hibás sorrend, tool-verziófüggő fail
+•	synthesis.tcl:33: create_clock ... [get_ports $CLK_PORT] → ha nincs ilyen port, üres collection; constraint silently no-op vagy error
+•	synthesis.tcl:40-43: set_input_delay/set_output_delay “all_inputs/all_outputs” → reset és aszinkron jelek (rst_n, mem_ready stb.) rosszul constraintelve
+•	synthesis.tcl:53-58: get_pins ... -to [get_pins mem_*] → mem_* top port, nem pin; constraint üres collection/no-op
+•	synthesis.tcl:63: remove_from_collection ... [list [get_ports ...] [get_ports ...]] → listelt collection-ök miatt hibás remove lehet; helytelen collection-kezelés
+•	synthesis.tcl:66-68: set_max_transition/fanout targetként $DESIGN_NAME string → sok flowban [current_design] / [get_designs] kell; hibás target → no-op vagy error
+•	synthesis.tcl:69: set_max_area 0 → irreális constraint, QoR instabilitást okozhat
+•	synthesis.tcl:73: latch-based clock gating stílus → DFT/CDC kockázat, sok foundry flowban tiltott
+•	floorplan.tcl:1: felesleges üres sor → stílus + batch parser érzékenység
+•	floorplan.tcl:12-13: create_lib + open_lib ugyanarra → redundáns, és nincs overwrite/cleanup stratégia
+•	floorplan.tcl:15-17: create_block/read_verilog/link_block sorrend tool-verziófüggő; gyakran explicit top/uniquify kell
+•	floorplan.tcl:16: read_verilog top megadás nélkül → több top esetén rossz top választás
+•	floorplan.tcl:20: set_tlu_plus_files után nincs set_parasitic_parameters → RC corner beállítás hiányos
+•	floorplan.tcl:22: die/core méret hardcode, site/row height figyelmen kívül → invalid row placement / DRC kockázat
+•	floorplan.tcl:30-41: PG minták METAL5/6-ra fixálva → techstack/floorplan mismatch esetén azonnal DRC/route fail
+•	floorplan.tcl:44: connect_pg_nets -automatic → több domainnél rossz kötés kockázat (implicit/veszélyes automatika)
+•	floorplan.tcl:54: remove_individual_pin_constraints minden portra → ha a netlist/SDC már tartalmazott kritikus pin constraintet, törlöd
+•	floorplan.tcl:61: if {[get_ports clk -quiet] != ""} → collection stringgel hasonlítva fragile; helyes: sizeof_collection
+•	floorplan.tcl:62-67: -offset_from_die_edge 2500/2550 fix → die mérettől függetlenül lehet die-on kívül/értelmetlen pozíció
+•	floorplan.tcl:72-75: csak coarse placement + global route → nincs CTS/detail route/route_opt, export “félkész”
+•	top_level.v:45-74: BYTE/STRB indexek fix 32-bit feltételezéssel, miközben paraméterezhető az AXI szélesség → paraméterezhetőség hamis
+•	top_level.v:88-104: reset szinkronizálva negedge rst_n-re, majd reset = !rst_sync2 → a reset jel már szinkron, mégis posedge reset-tel aszinkronként használod → glitch/race kockázat
+•	top_level.v:130-136: result_reg soha nincs írva reseten kívül → AXI read ADDR_RESULT mindig 0/undefined
+•	top_level.v:159-166: arbiter_grant deklarálva, de sehol nem használod → dead signal / lint fail
+•	top_level.v:190-239: AXI write csatorna hibás AW/W független kezelésre → ha AW és W ugyanabban a ciklusban jön, a W handshake “megtörténhet” master szerint, de te nem processzálod (aw_valid_reg NBA miatt)
+•	top_level.v:246-286: read csatornában latch-eled ar_addr_reg, de a case-ben axi_araddr-t használod → handshake utáni címváltozásnál rossz adatot adhatsz ki, és a latch reg felesleges
+•	top_level.v:298-335: status bitek latched, de nincs clear/ack mechanizmus → host nem tud “edge”-et detektálni, IRQ/flag újrafutások összemosódnak
+•	top_level.v:337-345: ssi_start és ranker_valid level-jel → nincs pulse/auto-clear; a submodule újraindulhat ciklusonként vagy beragadhat “valid”-on
+•	top_level.v:366: ssi_node_valid = client_grant[0] && mem_ready → hiányzik az ssi_mem_req gating; mem_rdata validitása nincs garantálva request nélkül
+•	top_level.v:459-468: led_status konkatenáció szélessége implicit 4 + CLIENT_COUNT; LED_STATUS_WIDTH paramtól elszakad → width mismatch/truncation/szintézis warning
+•	top_level.v:469-470: led_error és irq_out pulse jellegű, regiszter/ack nélkül → könnyen elveszik host oldalon (interrupt miss)
+•	top_level.v:453-458: mem_oe, mem_ce tisztán komb logika arbiter_mem_req-ből → memória interfész timing/protokoll függő, nincs regiszterezés/stabilitás biztosítás (glitch kockázat)
+•	fuzz_tensor.zig:3: types import deklarálva, de sehol nincs használva → Zig build error (unused import)
+•	fuzz_tensor.zig:9: determinisztikus, fix seed = 42 → fuzz nem reprodukál “valódi” random eloszlást, könnyen “vakfoltos” lesz
+•	fuzz_tensor.zig:13-15: GeneralPurposeAllocator deinit eredményének eldobása (defer _ = gpa.deinit();) → leak/dupe-free detektálás eredményét nem ellenőrzöd
+•	fuzz_tensor.zig:31-33: rank minimuma 1 → 0-dim tensor esete soha nem kerül tesztelésre (ha a Tensor támogatná)
+•	fuzz_tensor.zig:33-35: shape csak ArrayList, nincs kapacitás előfoglalás → felesleges realloc churn fuzz alatt
+•	fuzz_tensor.zig:36-42: total_elements *= dim; overflow ellenőrzés nélkül → usize túlcsordulás esetén hibás limit-check, DoS jellegű memória/CPU elszállás lehet
+•	fuzz_tensor.zig:44: “magic number” 1024 * 1024 hardcode → nincs a configban, nem dokumentált, nem paraméterezett
+•	fuzz_tensor.zig:44-46: continue; ágban nem növeled failed_ops-ot → statisztikád félrevezető (kihagyott iteráció nem számolódik se sikernek se hibának)
+•	fuzz_tensor.zig:48-51: Tensor.init hibát elnyelsz (csak failed_ops += 1) → hibatípus/ok elveszik, triage-olhatatlan
+•	fuzz_tensor.zig:54-56: a random feltöltés nem teszteli szélsőértékeket (NaN, Inf, denorm, ±0) → numerikus corner-case-ek kimaradnak
+•	fuzz_tensor.zig:58: operation csak 0..3 → a Tensor más műveletei (ha vannak) nem kerülnek fuzz alá
+•	fuzz_tensor.zig:60-90: “result” valójában több ágnál nem a művelet “helyességét” méri, csak egy aggregátumot → nincs oracle, nincs invariáns ellenőrzés
+•	fuzz_tensor.zig:69: max kezdet -inf → ok, de nincs ellenőrzés üres tensorra (szerencsére rank>=1, dim>=1, de a logika nem önvédő)
+•	fuzz_tensor.zig:80: @sqrt(sum_sq) → nincs std.math.sqrt használat, és nincs explicit float error-handling (NaN csak overflow/Inf esetén)
+•	fuzz_tensor.zig:82-88: 3-as ág “scale” visszatérési értéke mindig finom (0..2) → isNan/isInf ellenőrzés ezen az ágon értelmetlen, nem a skálázás eredményét validálja
+•	fuzz_tensor.zig:92: isNan/isInf csak a result-ra vonatkozik → ha a tensor adataiban keletkezne NaN/Inf, azt nem észleled (pl. későbbi műveleteknél)
+•	fuzz_tensor.zig:94: std.debug.print warning spam → fuzz alatt I/O torzítja a teljesítményt, log flood, nondeterminisztikus timing
+•	fuzz_tensor.zig:99-101: progress log 500-onként → ugyanaz: I/O overhead, fuzz hatékonyság csökken
+•	fuzz_tensor.zig:108-111: return error.HighFailureRate; → hibarátát a continue-ok és a “skip” ág nem számítják korrektül, így hamis pozitív/negatív
+•	fuzz_tensor.zig:108: failed_ops > config.iterations / 10 → önkényes küszöb, nincs statisztikai indoklás, nincs CI paraméterezés
+•	fuzz_ssi.zig:13-15: GeneralPurposeAllocator deinit eredmény eldobva → leak detektálás elveszik
+•	fuzz_ssi.zig:8: fix seed = 12345 → fuzz variancia alacsony, “egyetlen” random útvonal
+•	fuzz_ssi.zig:30-36: documents a token-slice-okat tárolja, de nincs meta (doc id, position, anchor) → későbbi audit/validáció lehetetlen
+•	fuzz_ssi.zig:43: operation csak 0..1 → SSI más API-jai nem tesztelődnek
+•	fuzz_ssi.zig:47-48: allocator.alloc hibára try → main abortál, nem fuzz-szerű “továbbfutás” (nem számol failed_ops)
+•	fuzz_ssi.zig:51: rand.int(u32) % 50000 → modulo-bias, nem egyenletes eloszlás
+•	fuzz_ssi.zig:51: “magic number” 50000 → nincs configban, nincs dokumentálva
+•	fuzz_ssi.zig:54: position = @as(u64, i) → beszúrás sikertelenségnél “lyukas” position-sorozat; ha SSI feltételez folytonosságot, bugot generálhatsz
+•	fuzz_ssi.zig:57-61: ssi.addSequence error elnyelése → nincs hibatípus szerinti stat (OOM vs invariáns sértés)
+•	fuzz_ssi.zig:63: documents.append(tokens) csak sikeres add után → ok, de nincs védelem, ha SSI belül másolás helyett referenciát tart (lifetime kockázat)
+•	fuzz_ssi.zig:66-92: query ág csak akkor fut, ha van dokumentum → ok, de ha nincs, failed_ops += 1 (90) → stat hamis (nem hiba, csak nincs mit lekérdezni)
+•	fuzz_ssi.zig:69-70: allocator.alloc query-re try → main abortál, nem “failed_ops”-ként számolódik
+•	fuzz_ssi.zig:72-74: query tokenek ugyanazzal a modulo-bias-szal → szisztematikus torzítás
+•	fuzz_ssi.zig:76: ssi.retrieveTopK(query, 10, allocator) → API-függő, de a harmadik paraméter “allocator” tipikusan nem kellene ide; ha a valódi signature eltér, compile error
+•	fuzz_ssi.zig:81-86: results deinit mintázat feltételezi, hogy results heap-alloc slice és minden elemnek van deinit(allocator) → ha nem így van, UB/logikai bug/compile error
+•	fuzz_ssi.zig:82-84: for (results) |*result| result.deinit(allocator); → feltételezi, hogy a result értéknek van metódusa; ha pointer receiver kell/ne kell, signature mismatch kockázat
+•	fuzz_ssi.zig:85: allocator.free(results) → csak akkor helyes, ha retrieveTopK ugyanebből az allocatorból allokálta a slice-ot és a slice “owned”
+•	fuzz_ssi.zig:88: successful_queries += 1 → nincs semmilyen eredmény-validálás (k rendezés, score monotónia, determinisztika, bounds)
+•	fuzz_ssi.zig:108-112: total_tokens összeadás overflow-check nélkül → usize overflow hamis reportot adhat nagy corpusnál
+•	fuzz_ssi.zig:18-21: debug print zaj → fuzz throughput csökken
+•	fuzz_memory.zig:2: Memory import deklarálva, de sehol nincs használva → Zig build error (unused import)
+•	fuzz_memory.zig:7: max_alloc_size = 1024 * 1024 magic number → nincs dokumentálva, nincs paraméterezve
+•	fuzz_memory.zig:7: 1MB maximum egy fuzzhoz túl “kicsi” lehet (nem teszteli nagy blockokat), de közben random realloc miatt mégis terhelheti a heapet (kontroll nélkül)
+•	fuzz_memory.zig:7-8: fix seed = 0 → determinisztikus, alacsony coverage
+•	fuzz_memory.zig:12: defer _ = gpa.deinit(); → deinit státusz eldobva (leak/invalid free report elvész)
+•	fuzz_memory.zig:24-30: allocations defer-ben mindent felszabadít → a program végi “leak” ellenőrzés (90-94) logikailag félrevezető
+•	fuzz_memory.zig:36-82: fuzz random műveletek aránya nincs kontrollálva → könnyen felhalmozódik sok allocation (mem pressure), ami a fuzz “hibát” nem a Memory modulhoz köti
+•	fuzz_memory.zig:43: alignment = 1 << rand(0..6) → csak 1..64 alignment, nem tesztelsz nagy align (pl. 256/4096) edge-case-t
+•	fuzz_memory.zig:43: shift operáció explicit overflow védelem nélkül (itt kicsi, de mintázat veszélyes)
+•	fuzz_memory.zig:45-51: alignedAlloc eredményének kezelése if (...) |allocation| { } else |_| { } → ha a Zig verziód/allocator API másképp adja vissza (error union vs optional), compile break kockázat
+•	fuzz_memory.zig:46: @truncate(rand.int(u8)) redundáns → rand.int(u8) már u8
+•	fuzz_memory.zig:46: @memset(allocation, value) uniform byte-pattern → nem vizsgál széttagolt mintákat (0x00/0xFF/alternáló) determinisztikusan
+•	fuzz_memory.zig:47: try allocations.append(allocation) → append OOM esetén main abort, nem failed_allocs
+•	fuzz_memory.zig:54-60: free ág “silent” → nincs double-free, use-after-free, invalid-free szimuláció (pedig fuzz cél lenne)
+•	fuzz_memory.zig:67-73: realloc alignment invariáns megsértése lehet (ha eredeti alignedAlloc magas align volt) → a realloc nem garantálja ugyanazt az alignmentet
+•	fuzz_memory.zig:67-73: realloc után nem validálod, hogy az előző tartalom megőrződött-e (memcpy invariáns)
+•	fuzz_memory.zig:69: successful_allocs += 1 realloc esetén → összekevered “alloc” vs “realloc” statot (félrevezető metrika)
+•	fuzz_memory.zig:84: “completed successfully” üzenet → miközben a futás lehet, hogy tele volt failed_allocs-szal (nem sikeresség)
+•	fuzz_memory.zig:90-94: “Memory leak detected” logika hamis pozitívra hajlamos → a fuzz végén teljesen normális, hogy marad aktív alloc; a defer amúgy felszabadítaná, de te errorral visszatérsz
+•	fuzz_memory.zig:93: return error.MemoryLeak; → a deferek lefutnak, tehát a leak valójában nem marad, mégis hibát jelentesz (teszt folyamatosan “fail”-elhet)
+•	run_profiling.sh:3: set -euo pipefail mellett több külső függőség nincs előre validálva (pl. zig, stackcollapse-perf.pl, ms_print) → hard fail valós környezetben
+•	run_profiling.sh:5-9: könyvtárak számítása feltételez egy fix scripts/ elrendezést → ha a script máshonnan fut, path logika törhet
+•	run_profiling.sh:11-16: ANSI escape kódok hardcode → nem-TTY környezetben (CI) szemét karakterek a logban
+•	run_profiling.sh:18-39: echo -e használat → bash-specifikus/implementáció-függő, portability gond
+•	run_profiling.sh:41-49: check_command csak a parancs nevét ellenőrzi, nem a szükséges subtoolokat (perf script, stackcollapse-perf.pl, ms_print, heaptrack –analyze) → később váratlan fail
+•	run_profiling.sh:63-66: heaptrack hiányát csak warningolja, de később mégis hívja feltételesen → ok, de az “analyze” lépés wildcarddal bizonytalan
+•	run_profiling.sh:67-74: flamegraph check csak flamegraph.pl-re, nem ellenőrzi stackcollapse-perf.pl-t → flamegraph generálás fele hiányozhat
+•	run_profiling.sh:79-88: zig build ... | tee ... → set -e miatt build fail esetén az egész script leáll (nincs “skip” fallback), még akkor is, ha CPU/MEM profil külön lenne
+•	run_profiling.sh:97: perf record ... ./zig-out/bin/bench_concurrent_profile_cpu → nincs ellenőrzés, hogy a bináris létezik/futtatható
+•	run_profiling.sh:97: perf record gyakran root/capability függő → script nem kezeli a permission hibát differenciáltan (csak általános warning)
+•	run_profiling.sh:107: perf script | stackcollapse-perf.pl | flamegraph.pl → bármelyik hiányánál/hibájánál silent fail lehetséges, mert stdout/stderr kezelése kevert
+•	run_profiling.sh:112: echo "sudo sysctl ..." > perf_setup_hint.txt → a javaslat kernel paramétert lazít (biztonsági kockázat) kontextus nélkül
+•	run_profiling.sh:126-130: valgrind --tool=massif futtatás → exit code-t nem ellenőrzöd explicit, de set -e miatt boríthatja a teljes flow-t
+•	run_profiling.sh:133: ms_print hívás előzetes ellenőrzés nélkül → ha nincs telepítve, hard fail
+•	run_profiling.sh:137-143: memcheck log dupla írás: --log-file + | tee → log fragmentálódhat / duplikált sorok, nehezebb parse
+•	run_profiling.sh:145: LEAKS=$(grep -c "definitely lost" ...) → logikai hiba: a “definitely lost:” sor 0 bytes esetén is jelen van, így LEAKS tipikusan >0 → hamis “leak detected”
+•	run_profiling.sh:146-151: a fenti parse bug miatt a script jó eséllyel mindig “Memory leaks detected!”-et ír
+•	run_profiling.sh:148: grep ... | head -n 20 → csak az első 20 sort mutatja, a teljes leak stack információ elvész
+•	run_profiling.sh:154-157: valgrind --tool=callgrind → output elemzés nincs (csak fájl létrehozás)
+•	run_profiling.sh:163-171: heaptrack futtatás + analyze wildcard "$HEAPTRACK_OUT"* → több fájlra is ráfoghat, nem determinisztikus, és ha nincs match, a shell átadja literal heaptrack.out*-ot
+•	run_profiling.sh:186-206: baseline regresszió detektálás valójában dummy (0 értékek, “manual comparison”) → hamis biztonságérzet, automation hiány
+•	run_profiling.sh:189-198: baseline JSON beégetett 0-k → soha nem lesz értelmes összehasonlítás, és nem valid JSON frissítés (csak egyszeri generálás)
+•	run_profiling.sh:210-217: stress test “SUCCESS” grep → false positive (ha a log tartalmazza a szót egy error contextben)
+•	run_profiling.sh:210-212: zig build stress nem futtatja a binárist, csak buildel → a “Stress Test Execution” cím félrevezető, ha build success de runtime fail
+•	run_profiling.sh:221+: SUMMARY.md generálás: nincs listázva minden generált fájl (pl. perf_setup_hint.txt, build logok), report hiányos
+•	profile_edge_fractal.sh:1-2: a shebang nem az első sor (van üres sor előtte) → ha közvetlenül futtatod, a kernel nem biztos, hogy bash-ként értelmezi
+•	profile_edge_fractal.sh:3: set -euo pipefail mellett nincs zig elérhetőség ellenőrzés → hard fail
+•	profile_edge_fractal.sh:6-7: PROJECT_ROOT számítás feltételezi a script elhelyezkedését → törik más layoutnál
+•	profile_edge_fractal.sh:19: cd "$PROJECT_ROOT/src" → feltételezi, hogy van src/ és ott main.zig
+•	profile_edge_fractal.sh:22-26: zig build-exe main.zig → bypassolja a project build systemet, nem garantálja a dependency-k/flags konzisztenciáját
+•	profile_edge_fractal.sh:23: -O ReleaseFast → profilinghoz sokszor rossz (inlining/strip miatt callstack torzul)
+•	profile_edge_fractal.sh:24: -fstrip → debug szimbólumok kidobása, profil report értéke csökken
+•	profile_edge_fractal.sh:31: futtatás --mode fractal-bench → nincs argument validation; ha a bináris nem ismeri, runtime fail
+•	profile_edge_fractal.sh:35: “power consumption (simulated via CPU usage)” szöveg → valójában perf stat -e power/energy-* energia számlálót kér, nem CPU usage szimuláció
+•	profile_edge_fractal.sh:37-39: perf power eventek tipikusan hardware/permission függők → ha nincs támogatás, pipeline hibát ad, a fallback üzenet félrevezető (“perf unavailable”)
+•	profile_edge_fractal.sh:39: ... | tee ... || echo ... → a hibát elnyeli és továbbmegy, de a SUMMARY.md így is “Power log” létezését állítja
+•	profile_edge_fractal.sh:46: grep -E "ESSO.*temperature|reheat" → regex precedencia: | két alternatíva, az első csak “ESSO.*temperature”, a második csak “reheat” (ESSO nélkül) → nem azt szűröd, amit a szöveg sugall
+•	profile_edge_fractal.sh:46: ha nincs match, echo "No ESSO metrics found" stdout-ra megy, de nem kerül a esso_params.txt-be → artifact hiányos
+•	profile_edge_fractal.sh:50-69: SUMMARY.md állítások (“Agent kernel multi-node simulation”, “SSRG integration”) → nincs semmilyen tényleges ellenőrzés, csak marketing szöveg
+•	verify_all.sh:2: csak set -e → nincs -u és nincs pipefail, így változó-typo és pipeline hibák csendben átcsúsznak
+•	verify_all.sh:16: cache check: ha a $CACHE_DIR nem létezik, a hibaüzenet oké, de nincs auto-bootstrap vagy részletes diagnózis (melyik lib hiányzik)
+•	verify_all.sh:49-72: run_verification eval "$command" → command injection kockázat (ha bármelyik változó/paraméter külsőből jön), és nehéz quoting/escape helyesség
+•	verify_all.sh:50-52: local name=$1 stb. → nincs input validation (üres name/output_file esetén felülírás)
+•	verify_all.sh:57: eval "$command" > "$output_file" → a command stringben lévő wildcard/space törhet, mert a command definíciók nagy része nincs idézőjelezve
+•	verify_all.sh:78-80: Lean command: cd $PROJECT_ROOT/verification/lean && LEAN_PATH=$CACHE_DIR/mathlib lake build → $PROJECT_ROOT és $CACHE_DIR nincs idézőjelezve → space/glob esetén fail vagy rossz útvonal
+•	verify_all.sh:87-99: find ... | while read ...; do cp ...; done pipeline subshell → ok itt, de mintázat veszélyes, és nincs checksum/manifest (artifact integrity hiány)
+•	verify_all.sh:111: ISABELLE_HOME_USER export → nincs ellenőrzés, hogy a path írható-e; ha nem, Isabelle build félreérthető hibát ad
+•	verify_all.sh:112-114: Isabelle command: isabelle build -d $CACHE_DIR/isabelle/AFP -D . → nincs idézőjelezés, space/glob törhet
+•	verify_all.sh:143-146: Agda: AGDA_DIR="$CACHE_DIR/.agda" + --library-file=$CACHE_DIR/.agda/libraries → nincs ellenőrzés, hogy a libraries file létezik/konzisztens
+•	verify_all.sh:166-184: Viper ellenőrzés csak silicon-ra → a többi tool (lean/lake/isabelle/agda/tlc) nincs preflight check, így “FAILED” lesz, de nem “SKIPPED”
+•	verify_all.sh:178: install link kiírása → nem automatikus, és nincs verzió pin, reproducibility hiány
+•	verify_all.sh:179: RESULTS[Viper]="SKIPPED" → későbbi összesítésben a SKIPPED “FAILED”-nek számít (274-280) → torz report
+•	verify_all.sh:186: [ "${RESULTS[Viper]}" != "SKIPPED" ] → ha a key unset, üres string ≠ SKIPPED, futtatná a Viper verif-et akkor is, ha korábban nem állítottad (implicit logic hazard)
+•	verify_all.sh:221-223: TLA+ command: tlc IPC_Liveness.tla -config IPC_Liveness.cfg → nincs tool availability check, és nincs memory/time limit (TLC futás elszállhat)
+•	verify_all.sh:274-281: for name in "${!RESULTS[@]}" → asszociatív tömb iter sorrend nondeterminisztikus, report diff noisy
+•	verify_all.sh:278-280: minden nem-PASSED státusz “FAILED”-nek számít → SKIPPED, ERROR, UNKNOWN mind “failed”
+•	verify_all.sh:287: ((passed_tests * 100) / total_tests) → division-by-zero lehetséges, ha valamiért RESULTS üres marad
+•	verify_all.sh:295-313: explicit lista (Lean4 Isabelle Agda Viper “TLA+”) → ha új suite kerül hozzáadásra, nem jelenik meg a detailed részben
+•	verify_all.sh:324: reportben ${RESULTS[Lean4]} → ha unset (pl. run_verification nem futott), üres string kerül be, nincs fallback
+•	verify_all.sh:344-345: ${RESULTS[TLA+]} → speciális key, ok, de ha unset, üres string; nincs guard
+•	verify_all.sh:352-360: count_theorems() definiálva, de sehol nincs használva → dead code
+•	verify_all.sh:362: “Accurate theorem counting” komment → valótlan a következő grep-ek miatt
+•	verify_all.sh:363: grep -c "^theorem\|^lemma" → | csak ERE-ben alternáció; grep alapból BRE → ez a minta hibás, rossz számlálás
+•	verify_all.sh:364-365: ugyanaz a grep hiba Isabelle fájlokra → hibás theorem count
+•	verify_all.sh:368: grep -c "^method\|^predicate" → ugyanaz a hiba, rossz számolás
+•	verify_all.sh:370: grep -c "^ltl\|^never" → ugyanaz a hiba, rossz számolás
+•	verify_all.sh:370: spin file verification/spin/ipc.pml → a script sehol nem futtat Spin verifikációt, mégis beleszámol “verified statements”-be (hamis claim)
+•	verify_all.sh:430: coverage_percentage=$((verified_modules * 100 / 6)) → a suite-ok száma 5, mégis 6-tal osztasz; metrika hibás
+•	verify_all.sh:424-428: verified_modules súlyozása inkonzisztens (Isabelle +2, mások +1) → coverage nem “coverage”, hanem önkényes pontszám
+•	verify_all.sh:404-413: artifact locations a reportben → nincs garancia, hogy valóban oda kerültek (cp silent fail || true miatt)
+•	verify_all.sh:89-97,122-124,129-130,153-155: cp ... 2>/dev/null || true → csendben elnyelsz minden másolási hibát, artifact report mégis “collected”-et állít
+•	verify_all.sh:37-43: mkdir-ok akkor is létrejönnek, ha toolok hiányoznak → a felhasználó azt hiheti, lefutott valami, de csak üres könyvtárak vannak
+•	constraints.pcf:2: create_clock ... [get_ports clk] → PCF formátumban ez nem érvényes (SDC/Tcl parancs), a fájl formátumok keverése
+•	constraints.pcf:4: set_io -pullup yes rst_n → hiányzik a pin argumentum (PCF-ben a net + pin kötelező), szintaktikai hiba
+•	constraints.pcf:203-207: set_io -drive 12 axi_* → hiányzik a pin argumentum, szintaktikai hiba (és duplikálnád a korábbi pin-mappolást)
+•	constraints.pcf:208-216: set_input_delay/set_output_delay + [get_ports ...] → nem PCF parancsok, toolchain fail (ice40/nextpnr)
+•	constraints.pcf:217-220: set_multicycle_path ... [get_pins ...] → nem PCF, és get_pins itt is érvénytelen
+•	constraints.pcf:221: set_max_delay ... → nem PCF
+•	constraints.pcf:222-223: set_false_path ... → nem PCF
+•	constraints.pcf:1-223: a fájl valójában PCF + SDC keverék → egyetlen standard tool sem fogja helyesen értelmezni (konzisztens constraints rendszer hiány)
+•	constraints.pcf:5-20: AXI addr 16 bit kiosztás ok, de nincs semmilyen IO standard / slew / drive / pullup/pulldown konzisztensen megadva (a későbbi “-drive” sorok hibásak)
+•	constraints.pcf:1-3: clk-hoz van set_io és create_clock keverve → duplikált/inkonzisztens clock definíció
+•	synthesis.tcl:1: felesleges üres sor a fájl elején → stílushiba, script parsing néha érzékeny lehet batch környezetben
+•	synthesis.tcl:7: hardcode TECH_LIB_DIR abszolút Synopsys/TSMC28 path → nem portable, nem reproducible
+•	synthesis.tcl:12-15: suppress_message lint elnyomás → kritikus problémák rejtve maradnak
+•	synthesis.tcl:17-18: target_library/link_library csak db-k, nincs search_path beállítva → DC nem biztos, hogy megtalálja a libeket
+•	synthesis.tcl:18: memory_compiler.db feltételezett file → nincs existence check
+•	synthesis.tcl:20-21: mw_reference_library, mw_design_library beállítva, de nincs create_mw_lib/MW init → ICC/DC flow inkonzisztens lehet
+•	synthesis.tcl:23: read_verilog -rtl list hardcode → nincs file-existence check, és a .topEntity.v nevek feltételezik a generator konvenciót
+•	synthesis.tcl:25-29: current_design + link az elaborate előtt → tipikusan hibás sorrend (a design még nem biztos, hogy létezik)
+•	synthesis.tcl:25: ha current_design nem találja, DC error → script megáll
+•	synthesis.tcl:33: create_clock ... [get_ports $CLK_PORT] → ha a port neve nem “clk” (param változik), nincs guard; üres collection esetén DC error
+•	synthesis.tcl:40-41: remove_from_collection [all_inputs] [get_ports $CLK_PORT] → reset port nincs kivéve, de később külön kezeled; duplikáció/inkonzisztencia
+•	synthesis.tcl:45-46: reset input delay 0 + false path from reset → redundáns, és a reset domain definíciója pontatlan
+•	synthesis.tcl:48-51: led/irq output delay 0 + false path to led/irq → redundáns, constraint zaj
+•	synthesis.tcl:53-57: set_multicycle_path ... -to [get_pins mem_*] → mem_* valószínű port, nem pin; üres collection vagy rossz célpont
+•	synthesis.tcl:53-57: get_pins MemoryArbiter_topEntity/* feltételezett instance path → ha a hierarchia más, üres collection; DC vagy error, vagy silently no-op (mindkettő rossz)
+•	synthesis.tcl:59: set_operating_conditions -max slow ... -min fast ... → feltételezi, hogy a library-kben ezek az OC nevek léteznek; nincs check
+•	synthesis.tcl:60: set_wire_load_model -name "estimated" -library typical → modern flowban wireload gyakran tiltott; model lehet nem létezik
+•	synthesis.tcl:63: set_driving_cell ... [remove_from_collection [all_inputs] [list [get_ports $CLK_PORT] [get_ports $RST_PORT]]] → list collectionöket listáz, nem collection merge; hibás cél-kolleció lehet
+•	synthesis.tcl:63: BUFX4 cellanév feltételezés → lehet, hogy nincs a libben; DC error
+•	synthesis.tcl:66-69: set_max_area 0 → extrém constraint, könnyen irreális optimalizációt kényszerít (QoR romlik, compile instabil)
+•	synthesis.tcl:71,74,77: compile_ultra háromszor → felesleges futási idő, és lehet, hogy egymásra károsan hat (különösen -only_design_rule)
+•	synthesis.tcl:73: set_clock_gating_style -sequential_cell latch → latch-based gating sok flowban tiltott (DFT/CDC kockázat)
+•	synthesis.tcl:76: set_dynamic_optimization true → DC verziófüggő opció; ismeretlen parancs/opció esetén fail
+•	synthesis.tcl:94: write_script > ... → nem garantált, hogy a script teljes/önálló lesz (környezeti state nélkül)
+•	synthesis.tcl:98: exit → CI-ben ok, de interaktív flowban nem kívánt; nincs return code kontroll
+•	floorplan.tcl:1: felesleges üres sor az elején → stílus, batch parsing érzékenység
+•	floorplan.tcl:8-10: hardcode abszolút tech/ref path → nem portable, nincs existence check
+•	floorplan.tcl:12: create_lib ... ${ICC_OUTPUT_DIR}/${DESIGN_NAME}.lib → ha létezik, ütközés; nincs -overwrite/cleanup stratégia
+•	floorplan.tcl:15-18: create_block majd read_verilog majd link_block → tool-verziófüggő; sok flowban előbb netlist read, aztán block create/open
+•	floorplan.tcl:18: read_sdc előtt nincs clocks/IO check → ha SDC hibás, későn derül ki
+•	floorplan.tcl:20: set_tlu_plus_files abszolút path → nincs check, és nincs set_parasitic_parameters
+•	floorplan.tcl:22: die/core méretek hardcode (0..5000, offset 100) → nincs tech alapján skálázva (site, row height), floorplan akár invalid
+•	floorplan.tcl:27-28: create_supply_net ... -reuse → ha nincs, create; ha van, reuse; de nincs connect_pg_net explicit netlist összhang
+•	floorplan.tcl:30-42: PG ring/strap/mesh paraméterek hardcode → DRC/IR drop szempontból ellenőrizetlen
+•	floorplan.tcl:44: connect_pg_nets -automatic → automatika tévesen is köthet (különösen több power domain esetén)
+•	floorplan.tcl:47-52: macro keepout csak hard macro esetén → soft macro/large regs esetén nincs congestion control
+•	floorplan.tcl:54: remove_individual_pin_constraints -ports [get_ports *] → ha korábban volt fontos pin constraint, mindet törli
+•	floorplan.tcl:56-59: pin constraints port pattern hardcode (axi_, mem_) → ha a top portnevek eltérnek, üres collection, constraint no-op vagy error
+•	floorplan.tcl:61-67: if {[get_ports clk -quiet] != ""} → collection string összehasonlítás fragile; helyesen sizeof_collection kellene
+•	floorplan.tcl:62-67: -offset_from_die_edge 2500/2550 a die szélesség fele → “left side” + fél die offset logikailag értelmetlen (könnyen a die-on kívülre tol)
+•	floorplan.tcl:69: place_pins -effort high → nincs I/O order/fixing, reprodukálhatatlan pin placement
+•	floorplan.tcl:72: create_placement -timing_driven → flow hiányos (nincs CTS, nincs place_opt), timing-driven placement önmagában félmegoldás
+•	floorplan.tcl:74: route_zrt_global → csak global route, nincs detail route / route_opt; a DEF/verilog export nem lesz route-kész
+•	floorplan.tcl:78-81: timing report CTS nélkül → értelmetlen óra-skew/latency modell, hamis timing következtetés
+•	floorplan.tcl:83-85: PG checkek futnak, de nincs automatikus fail handling → ha hibát találnak, script továbbmegy
+•	floorplan.tcl:92: save_block -as ... → nincs verziózás, és nincs close_block/cleanup
+•	floorplan.tcl:94-96: write_def/write_verilog/write_floorplan CTS/detail route nélkül → exportált eredmény nem “tapeout-ready”
+•	top_level.v:21-22: axi_awprot, axi_arprot bemenetek deklarálva, de sehol nincs használva → lint warning, spec szerinti protection nem érvényesül
+•	top_level.v:125: result_reg deklarálva, de sehol nincs írva (csak olvasva ADDR_RESULT) → always 0/’x (reset sem írja) → olvasás garbage lehet
+•	top_level.v:151: arbiter_grant deklarálva, de sehol nincs használva → dead signal, lint
+•	top_level.v:165: ar_addr_reg be van állítva, de soha nincs felhasználva (olvasásnál case (axi_araddr)) → redundáns reg, és potenciális timing/CDC gond (ha a busz változik a handshake után)
+•	top_level.v:49-67: byte index localparamok fixen 32-bit AXI adatbuszra vannak → ha AXI_DATA_WIDTH != 32, a slice-ok és STRB mapping hibás
+•	top_level.v:64-67: STRB_IDX_0..3 fix 4 byte → ha AXI_STRB_WIDTH nem 4, out-of-range vagy hiányos írás-mask
+•	top_level.v:56-63: KEY byte indexek 64-bit kulcsra fixálva → ha KEY_WIDTH != 64, a slicing hibás/out-of-range
+•	top_level.v:110-118: reset sync jó, de…
+•	top_level.v:192: a fő always blokkok @(posedge clk or posedge reset) → a reset jel nem aszinkron bemenet, hanem szinkron flopból képzett komb jel; aszinkron senslistbe téve visszahozod az aszinkron reset problémákat (race/glitch kockázat)
+•	top_level.v:120: assign reset = !rst_sync2; → aktív-high reset, de a modul portok .rst(reset) név szerint nem dokumentált polarity; ha submodule más polaritást vár, bug
+•	top_level.v:186-190: handshake jelek combinational a ready reg-ekből → ok, de…
+•	top_level.v:209-214: AW handshake feldolgozás és W handshake feldolgozás ugyanabban a clockban, aw_valid_reg gatinggel → AXI-Lite “AW+W ugyanabban a ciklusban” esetén elveszik a W tranzakció
+•	top_level.v:214: if (w_handshake && aw_valid_reg && !b_valid_reg) → ugyanazon ciklusban AW handshake esetén aw_valid_reg még 0 (NBA) → W handshake fizikailag megtörténik a master szerint, de a slave nem processzálja (adatvesztés)
+•	top_level.v:192-233+: AXI write channel nem AXI4-Lite kompatibilis state machine (nincs korrekt kezelés az AW/W független érkezésére, nincs skid buffer)
+•	top_level.v:209-213: AW után aw_ready_reg low → ha W soha nem érkezik, a busz deadlock-olhat (slave nem fogad új címet)
+•	top_level.v:214-233+: W után w_ready_reg low és csak !aw_valid_reg && !b_valid_reg esetén áll vissza → edge-case-ekben beragadhat, ha bresp handshake késik
+•	top_level.v:219-233+: write decoding: nincs ADDR_RESULT, ADDR_SSI_RES, ADDR_RNK_RES write támogatás → de a reg map definíciók sugallhatják, hogy létezik
+•	top_level.v:220-235: control_reg/config_reg byte write slice-ok helyesek 32-bitnél, de nem véded az out-of-range esetet param változtatásnál
+•	top_level.v:276-309: read path case (axi_araddr) a busz címét használja, nem a latched ar_addr_reg-et → ha axi_araddr változik a handshake után (nem ideális master, vagy timing), rossz adatot adhatsz ki
+•	top_level.v:269-313: read channel ar_addr_reg ezért felesleges és félrevezető (látszólag latch-elsz, de nem azt használod)
+•	top_level.v:336: ssi_start = control_reg[CTRL_SSI_START_BIT]; → start bit soha nincs auto-clear → SSI minden ciklusban “valid”-ot láthat, újraindulhat/ismételhet
+•	top_level.v:341: ranker_valid = control_reg[CTRL_RANKER_VALID_BIT]; → ugyanaz, level-valid, handshake nélkül, újrafutás/ismétlés
+•	top_level.v:344-363: status_reg bitek beállnak, de soha nem törlődnek (pl. RANKER_DONE) → a host nem tudja megkülönböztetni az új eseményt a régi latched állapottól
+•	top_level.v:346-351: SSI done esetén status_reg[STATUS_SSI_FOUND_BIT] <= ssi_found; → ha új run nem indul, status marad; ha új run indul, nincs clear
+•	top_level.v:352-357: ranker done esetén status_reg[STATUS_RANKER_DONE_BIT] <= 1 → soha nem 0-zódik
+•	top_level.v:352-357: ranker rank szélesség RANKER_RANK_WIDTH (16) → status_reg[31:16] 16 bit ok, de ha param változik, slice mismatch
+•	top_level.v:365: ssi_node_valid = client_grant[CLIENT_0] && mem_ready; → hiányzik a ssi_mem_req gating (nodeValid akkor is lehet 1, ha grant megmarad, de nincs aktuális request), protokoll-invariáns sérülhet
+•	top_level.v:387-403: SSISearch_topEntity portnevek erősen generator-specifikusak → ha a topEntity wrapper eltér, instant compile/sim fail
+•	top_level.v:405-418: RankerCore_topEntity portnevek ugyanez
+•	top_level.v:420-423: client_req[1..3] = 0 → a CLIENT_COUNT param “4”-re van huzalozva; ha CLIENT_COUNT változik, a többi bit X/hiányos (nem generikus)
+•	top_level.v:461-468: led_status konkatenáció szélessége 4 + CLIENT_COUNT → LED_STATUS_WIDTH param nincs ezzel összekötve; ha CLIENT_COUNT != 4 vagy LED_STATUS_WIDTH != 4+CLIENT_COUNT, width mismatch/truncation
+•	top_level.v:470: led_error = (status_reg[STATUS_SSI_FOUND_BIT] == 0) && ssi_done; → ssi_done pulse lehet, de status_reg update ugyanabban a clockban történik; a combinational led_error a régi státuszt láthatja (1-ciklusos csúszás / glitch)
+•	top_level.v:471: irq_out = ssi_done || ranker_done; → pulse jelleg; nincs latch/clear/IRQ ack mechanizmus, IRQ könnyen elveszhet, ha a host nem mintavételez időben
+•	top_level.v:44-46: led_status, led_error, irq_out false path constraintként szerepel a constraints.pcf-ben, de a verilogban nincs explicit timing/CDC kezelés rájuk → “false path” elfedhet valódi timing hibát
