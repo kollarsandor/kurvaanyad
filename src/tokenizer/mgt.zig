@@ -13,7 +13,6 @@ pub const MGT = struct {
     anchors: std.StringHashMap(u64),
     allocated_strings: std.ArrayList([]u8),
     allocator: Allocator,
-    vocab_size: u32,
     next_token_id: u32,
 
     const BPEMerge = struct {
@@ -69,12 +68,10 @@ pub const MGT = struct {
             .anchors = anch_map,
             .allocated_strings = allocated,
             .allocator = allocator,
-            .vocab_size = next_id,
             .next_token_id = next_id,
         };
 
         try mgt.initMorphemes();
-        mgt.vocab_size = mgt.next_token_id;
 
         for (anchors) |anch| {
             if (mgt.token_to_id.get(anch)) |tid| {
@@ -93,6 +90,9 @@ pub const MGT = struct {
             "un",  "re",   "pre",  "dis",  "mis",  "over", "under", "out",
             "sub", "inter", "fore", "de",   "trans", "super", "semi", "anti",
             "mid", "non",  "ex",   "post", "pro",  "co",   "en",   "em",
+            "meg", "el", "fel", "le", "be", "ki", "rá", "át", "szét", "vissza",
+            "ide", "oda", "alá", "fölé", "közé", "egy", "össze", "tul", "hozzá", "körül",
+            "alig", "éppen", "majd", "csak", "is", "leg", "legesleg"
         };
 
         for (prefix_list) |prefix| {
@@ -110,6 +110,13 @@ pub const MGT = struct {
             "ing", "ed",  "er",   "est",  "ly",   "tion", "sion", "ness",
             "ment", "ful", "less", "ous",  "ive",  "able", "ible", "al",
             "ial", "y",   "s",    "es",   "en",   "ize",  "ise",  "ate",
+            "ság", "ség", "ságú", "ségű", "é", "je", "ja", "ban", "ben",
+            "ba", "be", "ból", "ből", "hoz", "hez", "höz", "tól", "től",
+            "nak", "nek", "val", "vel", "ért", "ul", "ül", "ként", "án",
+            "én", "ig", "at", "et", "tat", "tet", "ott", "ett", "atlan",
+            "etlen", "talan", "telen", "ál", "él", "oz", "ez", "öd", "ed",
+            "gyet", "get", "j", "unk", "jatok", "játok", "i", "ni", "nként",
+            "kor", "ra", "re"
         };
 
         for (suffix_list) |suffix| {
@@ -345,10 +352,6 @@ pub const MGT = struct {
             return existing;
         }
 
-        if (self.next_token_id >= self.vocab_size) {
-            return SPECIAL_TOKENS.UNK;
-        }
-
         const token_copy = try self.allocator.dupe(u8, token);
         try self.allocated_strings.append(token_copy);
         try self.token_to_id.put(token_copy, self.next_token_id);
@@ -544,11 +547,22 @@ pub const MGT = struct {
     }
 
     pub fn removeVocabWord(self: *MGT, word: []const u8) void {
-        _ = self.token_to_id.remove(word);
-        _ = self.anchors.remove(word);
-        _ = self.prefixes.remove(word);
-        _ = self.suffixes.remove(word);
-        _ = self.roots.remove(word);
+        if (self.token_to_id.get(word)) |id| {
+            _ = self.token_to_id.remove(word);
+            _ = self.id_to_token.remove(id);
+            _ = self.anchors.remove(word);
+            _ = self.prefixes.remove(word);
+            _ = self.suffixes.remove(word);
+            _ = self.roots.remove(word);
+
+            for (self.allocated_strings.items, 0..) |str, idx| {
+                if (mem.eql(u8, str, word)) {
+                    self.allocator.free(str);
+                    _ = self.allocated_strings.orderedRemove(idx);
+                    break;
+                }
+            }
+        }
     }
 
     pub fn tokenizeWithAnchors(self: *MGT, text: []const u8, out_tokens: *std.ArrayList(u32), out_anchors: *std.ArrayList(usize)) !void {
@@ -620,6 +634,42 @@ pub const MGT = struct {
             try writer.writeAll(word);
             try writer.writeInt(u32, id, .Little);
         }
+
+        try writer.writeInt(u32, @as(u32, @intCast(self.bpe_pairs.count())), .Little);
+        var bpe_it = self.bpe_pairs.iterator();
+        while (bpe_it.next()) |entry| {
+            const key = entry.key_ptr.*;
+            const merge = entry.value_ptr.*;
+            try writer.writeInt(u32, @as(u32, @intCast(key.len)), .Little);
+            try writer.writeAll(key);
+            try writer.writeInt(u32, merge.token_id, .Little);
+            try writer.writeInt(u32, merge.priority, .Little);
+        }
+
+        const writeStringMap = struct {
+            fn write(map: std.StringHashMap(u32), w: anytype) !void {
+                try w.writeInt(u32, @as(u32, @intCast(map.count())), .Little);
+                var iter = map.iterator();
+                while (iter.next()) |e| {
+                    try w.writeInt(u32, @as(u32, @intCast(e.key_ptr.*.len)), .Little);
+                    try w.writeAll(e.key_ptr.*);
+                    try w.writeInt(u32, e.value_ptr.*, .Little);
+                }
+            }
+        };
+
+        try writeStringMap.write(self.prefixes, writer);
+        try writeStringMap.write(self.suffixes, writer);
+        try writeStringMap.write(self.roots, writer);
+
+        try writer.writeInt(u32, @as(u32, @intCast(self.anchors.count())), .Little);
+        var anch_it = self.anchors.iterator();
+        while (anch_it.next()) |entry| {
+            const key = entry.key_ptr.*;
+            try writer.writeInt(u32, @as(u32, @intCast(key.len)), .Little);
+            try writer.writeAll(key);
+            try writer.writeInt(u64, entry.value_ptr.*, .Little);
+        }
     }
 
     pub fn loadVocab(self: *MGT, path: []const u8) !void {
@@ -644,6 +694,56 @@ pub const MGT = struct {
             if (id >= self.next_token_id) {
                 self.next_token_id = id + 1;
             }
+        }
+
+        const bpe_count = try reader.readInt(u32, .Little);
+        var j: usize = 0;
+        while (j < bpe_count) : (j += 1) {
+            const key_len = try reader.readInt(u32, .Little);
+            const key_buf = try self.allocator.alloc(u8, key_len);
+            defer self.allocator.free(key_buf);
+            try reader.readNoEof(key_buf);
+            const token_id = try reader.readInt(u32, .Little);
+            const priority = try reader.readInt(u32, .Little);
+
+            const key_copy = try self.allocator.dupe(u8, key_buf);
+            try self.allocated_strings.append(key_copy);
+            try self.bpe_pairs.put(key_copy, .{ .token_id = token_id, .priority = priority });
+        }
+
+        const readStringMap = struct {
+            fn read(map: *std.StringHashMap(u32), r: anytype, alloc: Allocator) !void {
+                const count = try r.readInt(u32, .Little);
+                var k: usize = 0;
+                while (k < count) : (k += 1) {
+                    const len = try r.readInt(u32, .Little);
+                    const buf = try alloc.alloc(u8, len);
+                    defer alloc.free(buf);
+                    try r.readNoEof(buf);
+                    const id = try r.readInt(u32, .Little);
+
+                    const key_copy = try alloc.dupe(u8, buf);
+                    try map.put(key_copy, id);
+                }
+            }
+        };
+
+        try readStringMap.read(&self.prefixes, reader, self.allocator);
+        try readStringMap.read(&self.suffixes, reader, self.allocator);
+        try readStringMap.read(&self.roots, reader, self.allocator);
+
+        const anch_count = try reader.readInt(u32, .Little);
+        var l: usize = 0;
+        while (l < anch_count) : (l += 1) {
+            const key_len = try reader.readInt(u32, .Little);
+            const key_buf = try self.allocator.alloc(u8, key_len);
+            defer self.allocator.free(key_buf);
+            try reader.readNoEof(key_buf);
+            const val = try reader.readInt(u64, .Little);
+
+            const key_copy = try self.allocator.dupe(u8, key_buf);
+            try self.allocated_strings.append(key_copy);
+            try self.anchors.put(key_copy, val);
         }
     }
 

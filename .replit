@@ -29,7 +29,7 @@ mode = "sequential"
 [[workflows.workflow.tasks]]
 task = "shell.exec"
 args = """
-echo \" szia innen irok mert sima izenetet nem tudok mer t pont a kuldes gomb nal tort be a telefonom lep ernyoje.. a kurva anyadat most latom csak hogy a main.zig be be vannak egetve a valaszok es azokat irta nem is mulodik meg igazabol a model te rohadt fasszopo budos dog""  \""""
+echo \" szia innen irok mert sima izenetet nem tudok mer t pont a kuldes gomb nal tort be a telefonom lep ernyoje.. a main.zig-et szerintem frissítened kene hiszen bele foglalva kene lennie mind a ~150 fajlnak hisz ha minden valos akkor minden osdze van kotve mimdennek megvan a feladata es reszt us vesz benne de nem ugy""  \""""
 
 [[workflows.workflow]]
 name = "javit"

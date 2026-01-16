@@ -6,6 +6,7 @@ const AutoHashMap = std.AutoHashMap;
 const StringHashMap = std.StringHashMap;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 const Complex = std.math.Complex;
+const Random = std.crypto.random;
 
 pub const SelfSimilarRelationalGraph = nsir_core.SelfSimilarRelationalGraph;
 pub const Node = nsir_core.Node;
@@ -23,7 +24,7 @@ pub const FNDSStatistics = struct {
     total_nodes_across_trees: usize,
     total_patterns_indexed: usize,
     cache_hit_ratio: f64,
-    last_operation_time_ns: i128,
+    last_operation_time_ns: i64,
 
     const Self = @This();
 
@@ -53,12 +54,10 @@ pub const FNDSStatistics = struct {
 
     pub fn recordCacheHit(self: *Self) void {
         self.cache_hits += 1;
-        self.updateCacheHitRatio();
     }
 
     pub fn recordCacheMiss(self: *Self) void {
         self.cache_misses += 1;
-        self.updateCacheHitRatio();
     }
 
     pub fn updateAverageTreeDepth(self: *Self, depths: []const usize) void {
@@ -67,9 +66,8 @@ pub const FNDSStatistics = struct {
             return;
         }
         var sum: usize = 0;
-        var i: usize = 0;
-        while (i < depths.len) : (i += 1) {
-            sum += depths[i];
+        for (depths) |d| {
+            sum += d;
         }
         self.average_tree_depth = @as(f64, @floatFromInt(sum)) / @as(f64, @floatFromInt(depths.len));
     }
@@ -97,6 +95,8 @@ pub const FractalNodeData = struct {
         var hasher = Sha256.init(.{});
         hasher.update(id);
         hasher.update(data);
+        hasher.update(std.mem.asBytes(&weight));
+        hasher.update(std.mem.asBytes(&scale));
         const hash_result = hasher.finalResult();
         @memcpy(&signature, &hash_result);
 
@@ -134,10 +134,14 @@ pub const FractalNodeData = struct {
             .metadata = StringHashMap([]const u8).init(allocator),
             .allocator = allocator,
         };
+        errdefer new_node.deinit();
+
         var iter = self.metadata.iterator();
         while (iter.next()) |entry| {
             const key_copy = try allocator.dupe(u8, entry.key_ptr.*);
+            errdefer allocator.free(key_copy);
             const val_copy = try allocator.dupe(u8, entry.value_ptr.*);
+            errdefer allocator.free(val_copy);
             try new_node.metadata.put(key_copy, val_copy);
         }
         return new_node;
@@ -149,10 +153,9 @@ pub const FractalNodeData = struct {
         const val_copy = try self.allocator.dupe(u8, value);
         errdefer self.allocator.free(val_copy);
 
-        if (self.metadata.fetchRemove(key_copy)) |removed| {
+        if (self.metadata.fetchRemove(key)) |removed| {
             self.allocator.free(removed.key);
             self.allocator.free(removed.value);
-            self.allocator.free(key_copy);
         }
         try self.metadata.put(key_copy, val_copy);
     }
@@ -162,10 +165,18 @@ pub const FractalNodeData = struct {
     }
 
     pub fn computeHash(self: *const Self) u64 {
-        var hasher = std.hash.Wyhash.init(blk: { var seed_buf: [8]u8 = undefined; std.crypto.random.bytes(&seed_buf); break :blk std.mem.readInt(u64, &seed_buf, .Little); });
+        var hasher = std.hash.Wyhash.init(0);
         hasher.update(self.id);
         hasher.update(self.data);
         hasher.update(std.mem.asBytes(&self.weight));
+        hasher.update(std.mem.asBytes(&self.scale));
+        hasher.update(&self.fractal_signature);
+
+        var iter = self.metadata.iterator();
+        while (iter.next()) |entry| {
+            hasher.update(entry.key_ptr.*);
+            hasher.update(entry.value_ptr.*);
+        }
         return hasher.final();
     }
 };
@@ -245,7 +256,6 @@ pub const FractalLevel = struct {
     edge_count: usize,
     fractal_dimension: f64,
     allocator: Allocator,
-    allocated_keys: ArrayList([]const u8),
 
     const Self = @This();
 
@@ -261,42 +271,31 @@ pub const FractalLevel = struct {
             .edge_count = 0,
             .fractal_dimension = 1.0,
             .allocator = allocator,
-            .allocated_keys = ArrayList([]const u8).init(allocator),
         };
     }
 
     pub fn deinit(self: *Self) void {
         var node_iter = self.nodes.iterator();
         while (node_iter.next()) |entry| {
-            var node = entry.value_ptr;
-            node.deinit();
+            entry.value_ptr.deinit();
         }
         self.nodes.deinit();
 
         var edge_iter = self.edges.iterator();
         while (edge_iter.next()) |entry| {
             var edge_list = entry.value_ptr;
-            var i: usize = 0;
-            while (i < edge_list.items.len) : (i += 1) {
-                edge_list.items[i].deinit();
+            for (edge_list.items) |edge| {
+                edge.deinit();
             }
             edge_list.deinit();
         }
         self.edges.deinit();
 
-        var i: usize = 0;
-        while (i < self.child_levels.items.len) : (i += 1) {
-            var child = self.child_levels.items[i];
+        for (self.child_levels.items) |child| {
             child.deinit();
             self.allocator.destroy(child);
         }
         self.child_levels.deinit();
-
-        i = 0;
-        while (i < self.allocated_keys.items.len) : (i += 1) {
-            self.allocator.free(self.allocated_keys.items[i]);
-        }
-        self.allocated_keys.deinit();
     }
 
     pub fn getNode(self: *Self, node_id: []const u8) ?*FractalNodeData {
@@ -308,36 +307,29 @@ pub const FractalLevel = struct {
     }
 
     pub fn addNode(self: *Self, node: FractalNodeData) !void {
-        const id_copy = try self.allocator.dupe(u8, node.id);
-        errdefer self.allocator.free(id_copy);
-
-        try self.allocated_keys.append(id_copy);
-
-        if (self.nodes.contains(node.id)) {
-            if (self.nodes.getPtr(node.id)) |existing| {
-                existing.deinit();
-                self.node_count -= 1;
-            }
+        const gop = try self.nodes.getOrPut(node.id);
+        if (gop.found_existing) {
+            gop.value_ptr.deinit();
+        } else {
+            self.node_count += 1;
         }
-
-        try self.nodes.put(id_copy, node);
-        self.node_count += 1;
+        gop.value_ptr.* = node;
     }
 
     pub fn removeNode(self: *Self, node_id: []const u8) bool {
         if (self.nodes.fetchRemove(node_id)) |removed| {
-            var node = removed.value;
-            node.deinit();
+            removed.value.deinit();
+            self.allocator.free(removed.key);
             self.node_count -= 1;
 
             if (self.edges.fetchRemove(node_id)) |edge_removed| {
                 var edge_list = edge_removed.value;
-                var i: usize = 0;
-                while (i < edge_list.items.len) : (i += 1) {
-                    edge_list.items[i].deinit();
+                for (edge_list.items) |edge| {
+                    edge.deinit();
                     self.edge_count -= 1;
                 }
                 edge_list.deinit();
+                self.allocator.free(edge_removed.key);
             }
             return true;
         }
@@ -348,39 +340,31 @@ pub const FractalLevel = struct {
         return self.edges.getPtr(source_id);
     }
 
-    pub fn getEdgesConst(self: *const Self, source_id: []const u8) []FractalEdgeData {
-        if (self.edges.getPtr(source_id)) |list| {
+    pub fn getEdgesConst(self: *const Self, source_id: []const u8) []const FractalEdgeData {
+        if (self.edges.get(source_id)) |list| {
             return list.items;
         }
         return &[_]FractalEdgeData{};
     }
 
     pub fn addEdge(self: *Self, edge: FractalEdgeData) !void {
-        const source_copy = try self.allocator.dupe(u8, edge.source_id);
-        errdefer self.allocator.free(source_copy);
-
-        var result = try self.edges.getOrPut(source_copy);
-        if (!result.found_existing) {
-            result.value_ptr.* = ArrayList(FractalEdgeData).init(self.allocator);
-            try self.allocated_keys.append(source_copy);
-        } else {
-            self.allocator.free(source_copy);
+        const gop = try self.edges.getOrPut(edge.source_id);
+        if (!gop.found_existing) {
+            gop.value_ptr.* = ArrayList(FractalEdgeData).init(self.allocator);
         }
-        try result.value_ptr.append(edge);
+        try gop.value_ptr.append(edge);
         self.edge_count += 1;
     }
 
     pub fn removeEdge(self: *Self, source_id: []const u8, target_id: []const u8) bool {
         if (self.edges.getPtr(source_id)) |edge_list| {
-            var i: usize = 0;
-            while (i < edge_list.items.len) {
-                if (std.mem.eql(u8, edge_list.items[i].target_id, target_id)) {
+            for (edge_list.items, 0..) |edge, i| {
+                if (std.mem.eql(u8, edge.target_id, target_id)) {
                     var removed = edge_list.orderedRemove(i);
                     removed.deinit();
                     self.edge_count -= 1;
                     return true;
                 }
-                i += 1;
             }
         }
         return false;
@@ -410,9 +394,7 @@ pub const FractalLevel = struct {
         var log_r2_sum: f64 = 0.0;
         var count: usize = 0;
 
-        var i: usize = 0;
-        while (i < box_sizes.len) : (i += 1) {
-            const size = box_sizes[i];
+        inline for (box_sizes) |size| {
             const box_count = self.estimateBoxCount(size);
             if (box_count > 0) {
                 const log_n = @log(@as(f64, @floatFromInt(box_count)));
@@ -444,31 +426,45 @@ pub const FractalLevel = struct {
 
     fn estimateBoxCount(self: *Self, box_size: usize) usize {
         if (box_size == 0) return 0;
-        const node_cnt = self.node_count;
-        if (node_cnt == 0) return 0;
+        if (self.node_count == 0) return 0;
 
         const box_size_f = @as(f64, @floatFromInt(box_size));
-        const estimated = @as(usize, @intFromFloat(@ceil(@as(f64, @floatFromInt(node_cnt)) / box_size_f)));
+        const estimated = @as(usize, @intFromFloat(@ceil(@as(f64, @floatFromInt(self.node_count)) / box_size_f)));
         return @max(1, estimated);
     }
 
     pub fn getDepth(self: *const Self) usize {
-        var max_child_depth: usize = 0;
-        var i: usize = 0;
-        while (i < self.child_levels.items.len) : (i += 1) {
-            const child_depth = self.child_levels.items[i].getDepth();
-            if (child_depth > max_child_depth) {
-                max_child_depth = child_depth;
+        if (self.child_levels.items.len == 0) return 1;
+
+        var max_depth: usize = 0;
+        var stack = std.ArrayList(*const FractalLevel).init(self.allocator);
+        defer stack.deinit();
+
+        try stack.append(self);
+
+        while (stack.popOrNull()) |curr| {
+            if (curr.level > max_depth) max_depth = curr.level;
+            for (curr.child_levels.items) |child| {
+                try stack.append(child);
             }
         }
-        return 1 + max_child_depth;
+        return max_depth;
     }
 
     pub fn getTotalNodeCount(self: *const Self) usize {
         var total = self.node_count;
-        var i: usize = 0;
-        while (i < self.child_levels.items.len) : (i += 1) {
-            total += self.child_levels.items[i].getTotalNodeCount();
+        var stack = std.ArrayList(*const FractalLevel).init(self.allocator);
+        defer stack.deinit();
+
+        for (self.child_levels.items) |child| {
+            try stack.append(child);
+        }
+
+        while (stack.popOrNull()) |curr| {
+            total += curr.node_count;
+            for (curr.child_levels.items) |child| {
+                try stack.append(child);
+            }
         }
         return total;
     }
@@ -502,13 +498,7 @@ pub const FractalTree = struct {
         root.* = FractalLevel.init(allocator, 0, 1.0);
 
         var tree_id: [32]u8 = undefined;
-        const timestamp = std.time.nanoTimestamp();
-        var hasher = Sha256.init(.{});
-        hasher.update(std.mem.asBytes(&timestamp));
-        hasher.update(std.mem.asBytes(&max_depth));
-        hasher.update(std.mem.asBytes(&branching_factor));
-        const hash_result = hasher.finalResult();
-        @memcpy(&tree_id, &hash_result);
+        Random.bytes(&tree_id);
 
         return Self{
             .root = root,
@@ -516,8 +506,8 @@ pub const FractalTree = struct {
             .branching_factor = branching_factor,
             .total_nodes = 0,
             .tree_id = tree_id,
-            .creation_time = timestamp,
-            .last_modified = timestamp,
+            .creation_time = std.time.nanoTimestamp(),
+            .last_modified = std.time.nanoTimestamp(),
             .allocator = allocator,
             .is_balanced = true,
             .depth_cache = null,
@@ -562,7 +552,10 @@ pub const FractalTree = struct {
         self.total_nodes += 1;
         self.last_modified = std.time.nanoTimestamp();
         self.depth_cache = null;
-        self.checkBalance();
+
+        if (self.total_nodes % 100 == 0) {
+            self.checkBalance();
+        }
 
         return true;
     }
@@ -570,7 +563,7 @@ pub const FractalTree = struct {
     fn computeChildIndex(self: *const Self, node_id: []const u8, max_children: usize) usize {
         _ = self;
         if (max_children == 0) return 0;
-        var hasher = std.hash.Wyhash.init(blk: { var seed_buf: [8]u8 = undefined; std.crypto.random.bytes(&seed_buf); break :blk std.mem.readInt(u64, &seed_buf, .Little); });
+        var hasher = std.hash.Wyhash.init(0);
         hasher.update(node_id);
         const hash = hasher.final();
         return @as(usize, @intCast(hash % @as(u64, @intCast(max_children))));
@@ -585,10 +578,17 @@ pub const FractalTree = struct {
             return node;
         }
 
-        var i: usize = 0;
-        while (i < level.child_levels.items.len) : (i += 1) {
-            if (self.searchLevel(level.child_levels.items[i], node_id)) |found| {
-                return found;
+        var stack = std.ArrayList(*FractalLevel).init(self.allocator);
+        defer stack.deinit();
+
+        for (level.child_levels.items) |child| {
+            try stack.append(child);
+        }
+
+        while (stack.popOrNull()) |curr| {
+            if (curr.getNode(node_id)) |node| return node;
+            for (curr.child_levels.items) |child| {
+                try stack.append(child);
             }
         }
 
@@ -604,10 +604,17 @@ pub const FractalTree = struct {
             return node;
         }
 
-        var i: usize = 0;
-        while (i < level.child_levels.items.len) : (i += 1) {
-            if (self.searchLevelConst(level.child_levels.items[i], node_id)) |found| {
-                return found;
+        var stack = std.ArrayList(*const FractalLevel).init(self.allocator);
+        defer stack.deinit();
+
+        for (level.child_levels.items) |child| {
+            try stack.append(child);
+        }
+
+        while (stack.popOrNull()) |curr| {
+            if (curr.getNodeConst(node_id)) |node| return node;
+            for (curr.child_levels.items) |child| {
+                try stack.append(child);
             }
         }
 
@@ -630,9 +637,8 @@ pub const FractalTree = struct {
             return true;
         }
 
-        var i: usize = 0;
-        while (i < level.child_levels.items.len) : (i += 1) {
-            if (self.deleteFromLevel(level.child_levels.items[i], node_id)) {
+        for (level.child_levels.items) |child| {
+            if (self.deleteFromLevel(child, node_id)) {
                 return true;
             }
         }
@@ -651,33 +657,29 @@ pub const FractalTree = struct {
 
     fn traversePreOrder(self: *Self, level: *FractalLevel, depth: usize, callback: TraversalCallback) void {
         callback(level, depth);
-        var i: usize = 0;
-        while (i < level.child_levels.items.len) : (i += 1) {
-            self.traversePreOrder(level.child_levels.items[i], depth + 1, callback);
+        for (level.child_levels.items) |child| {
+            self.traversePreOrder(child, depth + 1, callback);
         }
     }
 
     fn traversePostOrder(self: *Self, level: *FractalLevel, depth: usize, callback: TraversalCallback) void {
-        var i: usize = 0;
-        while (i < level.child_levels.items.len) : (i += 1) {
-            self.traversePostOrder(level.child_levels.items[i], depth + 1, callback);
+        for (level.child_levels.items) |child| {
+            self.traversePostOrder(child, depth + 1, callback);
         }
         callback(level, depth);
     }
 
     fn traverseLevelOrder(self: *Self, callback: TraversalCallback) void {
-        var queue = ArrayList(struct { level: *FractalLevel, depth: usize }).init(self.allocator);
-        defer queue.deinit();
+        var fifo = std.fifo.LinearFifo(struct { level: *FractalLevel, depth: usize }, .Dynamic).init(self.allocator);
+        defer fifo.deinit();
 
-        queue.append(.{ .level = self.root, .depth = 0 }) catch return;
+        fifo.writeItem(.{ .level = self.root, .depth = 0 }) catch return;
 
-        while (queue.items.len > 0) {
-            const item = queue.orderedRemove(0);
+        while (fifo.readItem()) |item| {
             callback(item.level, item.depth);
 
-            var i: usize = 0;
-            while (i < item.level.child_levels.items.len) : (i += 1) {
-                queue.append(.{ .level = item.level.child_levels.items[i], .depth = item.depth + 1 }) catch continue;
+            for (item.level.child_levels.items) |child| {
+                fifo.writeItem(.{ .level = child, .depth = item.depth + 1 }) catch continue;
             }
         }
     }
@@ -714,10 +716,7 @@ pub const FractalTree = struct {
 
         var all_nodes = ArrayList(FractalNodeData).init(self.allocator);
         defer {
-            var i: usize = 0;
-            while (i < all_nodes.items.len) : (i += 1) {
-                all_nodes.items[i].deinit();
-            }
+            for (all_nodes.items) |n| n.deinit();
             all_nodes.deinit();
         }
 
@@ -727,9 +726,7 @@ pub const FractalTree = struct {
         self.root.* = FractalLevel.init(self.allocator, 0, 1.0);
         self.total_nodes = 0;
 
-        var i: usize = 0;
-        while (i < all_nodes.items.len) : (i += 1) {
-            const node = all_nodes.items[i];
+        for (all_nodes.items) |node| {
             const target_level = self.computeOptimalLevel(node.id);
             _ = try self.insert(node.id, node.data, target_level);
         }
@@ -745,14 +742,27 @@ pub const FractalTree = struct {
             try nodes.append(cloned);
         }
 
-        var i: usize = 0;
-        while (i < level.child_levels.items.len) : (i += 1) {
-            try self.collectAllNodes(level.child_levels.items[i], nodes);
+        var stack = std.ArrayList(*FractalLevel).init(self.allocator);
+        defer stack.deinit();
+
+        for (level.child_levels.items) |child| {
+            try stack.append(child);
+        }
+
+        while (stack.popOrNull()) |curr| {
+            var iter = curr.nodes.iterator();
+            while (iter.next()) |entry| {
+                const cloned = try entry.value_ptr.clone(self.allocator);
+                try nodes.append(cloned);
+            }
+            for (curr.child_levels.items) |child| {
+                try stack.append(child);
+            }
         }
     }
 
     fn computeOptimalLevel(self: *Self, node_id: []const u8) usize {
-        var hasher = std.hash.Wyhash.init(blk: { var seed_buf: [8]u8 = undefined; std.crypto.random.bytes(&seed_buf); break :blk std.mem.readInt(u64, &seed_buf, .Little); });
+        var hasher = std.hash.Wyhash.init(0);
         hasher.update(node_id);
         const hash = hasher.final();
         const level = @as(usize, @intCast(hash % @as(u64, @intCast(self.max_depth + 1))));
@@ -790,9 +800,8 @@ pub const FractalTree = struct {
         }
 
         var child_dim_sum: f64 = 0.0;
-        var i: usize = 0;
-        while (i < level.child_levels.items.len) : (i += 1) {
-            child_dim_sum += self.computeLevelDimension(level.child_levels.items[i]);
+        for (level.child_levels.items) |child| {
+            child_dim_sum += self.computeLevelDimension(child);
         }
         const child_avg = child_dim_sum / @as(f64, @floatFromInt(level.child_levels.items.len));
 
@@ -881,18 +890,12 @@ pub const SelfSimilarIndex = struct {
         var iter = self.patterns.iterator();
         while (iter.next()) |entry| {
             var locations = entry.value_ptr;
-            var i: usize = 0;
-            while (i < locations.items.len) : (i += 1) {
-                locations.items[i].deinit();
-            }
+            for (locations.items) |loc| loc.deinit();
             locations.deinit();
         }
         self.patterns.deinit();
 
-        var i: usize = 0;
-        while (i < self.pattern_keys.items.len) : (i += 1) {
-            self.allocator.free(self.pattern_keys.items[i]);
-        }
+        for (self.pattern_keys.items) |k| self.allocator.free(k);
         self.pattern_keys.deinit();
     }
 
@@ -904,16 +907,16 @@ pub const SelfSimilarIndex = struct {
         const pattern_copy = try self.allocator.dupe(u8, pattern);
         errdefer self.allocator.free(pattern_copy);
 
-        var result = try self.patterns.getOrPut(pattern_copy);
-        if (!result.found_existing) {
-            result.value_ptr.* = ArrayList(PatternLocation).init(self.allocator);
+        const gop = try self.patterns.getOrPut(pattern_copy);
+        if (!gop.found_existing) {
+            gop.value_ptr.* = ArrayList(PatternLocation).init(self.allocator);
             try self.pattern_keys.append(pattern_copy);
             self.pattern_count += 1;
         } else {
             self.allocator.free(pattern_copy);
         }
 
-        try result.value_ptr.append(location);
+        try gop.value_ptr.append(location);
         self.total_locations += 1;
     }
 
@@ -950,7 +953,10 @@ pub const SelfSimilarIndex = struct {
             }
         }
 
-        return @as(f64, @floatFromInt(matches)) / @as(f64, @floatFromInt(max_len));
+        const length_ratio = @as(f64, @floatFromInt(min_len)) / @as(f64, @floatFromInt(max_len));
+        const match_ratio = @as(f64, @floatFromInt(matches)) / @as(f64, @floatFromInt(max_len));
+
+        return (length_ratio + match_ratio) / 2.0;
     }
 
     pub fn computeFractalDimension(self: *Self) f64 {
@@ -1010,12 +1016,12 @@ pub const SelfSimilarIndex = struct {
     pub fn removePattern(self: *Self, pattern: []const u8) bool {
         if (self.patterns.fetchRemove(pattern)) |removed| {
             var locations = removed.value;
-            var i: usize = 0;
-            while (i < locations.items.len) : (i += 1) {
-                locations.items[i].deinit();
+            for (locations.items) |loc| {
+                loc.deinit();
                 self.total_locations -= 1;
             }
             locations.deinit();
+            self.allocator.free(removed.key);
             self.pattern_count -= 1;
             return true;
         }
@@ -1065,10 +1071,7 @@ pub fn CoalescedHashMap(comptime K: type, comptime V: type) type {
         pub fn initWithCapacity(allocator: Allocator, initial_capacity: usize) !Self {
             const capacity = @max(initial_capacity, 4);
             const buckets = try allocator.alloc(?Entry, capacity);
-            var i: usize = 0;
-            while (i < capacity) : (i += 1) {
-                buckets[i] = null;
-            }
+            @memset(buckets, null);
 
             const cellar_size = @as(usize, @intFromFloat(@as(f64, @floatFromInt(capacity)) * CELLAR_RATIO));
             const cellar_start = capacity - @max(cellar_size, 1);
@@ -1093,26 +1096,14 @@ pub fn CoalescedHashMap(comptime K: type, comptime V: type) type {
 
         fn hash(self: *const Self, key: K) usize {
             _ = self;
-            if (comptime @TypeOf(key) == []const u8) {
-                var hasher = std.hash.Wyhash.init(blk: { var seed_buf: [8]u8 = undefined; std.crypto.random.bytes(&seed_buf); break :blk std.mem.readInt(u64, &seed_buf, .Little); });
-                hasher.update(key);
-                return @as(usize, @intCast(hasher.final()));
-            } else if (comptime @typeInfo(K) == .Int) {
-                return @as(usize, @intCast(@as(u64, @bitCast(key)) % std.math.maxInt(usize)));
-            } else {
-                var hasher = std.hash.Wyhash.init(blk: { var seed_buf: [8]u8 = undefined; std.crypto.random.bytes(&seed_buf); break :blk std.mem.readInt(u64, &seed_buf, .Little); });
-                hasher.update(std.mem.asBytes(&key));
-                return @as(usize, @intCast(hasher.final()));
-            }
+            var hasher = std.hash.Wyhash.init(0);
+            std.hash.autoHash(&hasher, key);
+            return @as(usize, @intCast(hasher.final()));
         }
 
         fn eql(self: *const Self, a: K, b: K) bool {
             _ = self;
-            if (comptime @TypeOf(a) == []const u8) {
-                return std.mem.eql(u8, a, b);
-            } else {
-                return a == b;
-            }
+            return std.meta.eql(a, b);
         }
 
         pub fn put(self: *Self, key: K, value: V) !void {
@@ -1278,10 +1269,7 @@ pub fn CoalescedHashMap(comptime K: type, comptime V: type) type {
 
             const capacity = @max(new_capacity, 4);
             const new_buckets = try self.allocator.alloc(?Entry, capacity);
-            var i: usize = 0;
-            while (i < capacity) : (i += 1) {
-                new_buckets[i] = null;
-            }
+            @memset(new_buckets, null);
 
             const cellar_size = @as(usize, @intFromFloat(@as(f64, @floatFromInt(capacity)) * CELLAR_RATIO));
             self.cellar_start = capacity - @max(cellar_size, 1);
@@ -1293,7 +1281,7 @@ pub fn CoalescedHashMap(comptime K: type, comptime V: type) type {
             self.collision_chain.clearRetainingCapacity();
             self.load_factor = 0.0;
 
-            i = 0;
+            var i: usize = 0;
             while (i < old_capacity) : (i += 1) {
                 if (old_buckets[i]) |entry| {
                     try self.putInternal(entry.key, entry.value);
@@ -1367,10 +1355,7 @@ pub fn CoalescedHashMap(comptime K: type, comptime V: type) type {
         }
 
         pub fn clear(self: *Self) void {
-            var i: usize = 0;
-            while (i < self.capacity) : (i += 1) {
-                self.buckets[i] = null;
-            }
+            @memset(self.buckets, null);
             self.size = 0;
             self.load_factor = 0.0;
             self.cellar_next = self.cellar_start;
@@ -1379,50 +1364,17 @@ pub fn CoalescedHashMap(comptime K: type, comptime V: type) type {
     };
 }
 
-pub const LRUCacheEntry = struct {
-    key: []const u8,
-    value: []const u8,
-    access_count: usize,
-    last_access: i64,
-    creation_time: i64,
-    size: usize,
-    allocator: Allocator,
-
-    const Self = @This();
-
-    pub fn init(allocator: Allocator, key: []const u8, value: []const u8) !Self {
-        const now = std.time.nanoTimestamp();
-        return Self{
-            .key = try allocator.dupe(u8, key),
-            .value = try allocator.dupe(u8, value),
-            .access_count = 1,
-            .last_access = now,
-            .creation_time = now,
-            .size = key.len + value.len,
-            .allocator = allocator,
-        };
-    }
-
-    pub fn deinit(self: *Self) void {
-        self.allocator.free(self.key);
-        self.allocator.free(self.value);
-    }
-
-    pub fn touch(self: *Self) void {
-        self.access_count += 1;
-        self.last_access = std.time.nanoTimestamp();
-    }
-
-    pub fn getAge(self: *const Self) i64 {
-        return std.time.nanoTimestamp() - self.creation_time;
-    }
-};
-
 pub const LRUCache = struct {
-    entries: StringHashMap(LRUCacheEntry),
-    access_order: ArrayList(usize),
-    key_to_order_idx: StringHashMap(usize),
-    order_idx_to_key: ArrayList([]const u8),
+    const Entry = struct {
+        key: []const u8,
+        value: []const u8,
+        prev: ?*Entry = null,
+        next: ?*Entry = null,
+    };
+
+    map: StringHashMap(*Entry),
+    head: ?*Entry,
+    tail: ?*Entry,
     capacity: usize,
     current_size: usize,
     max_memory: usize,
@@ -1436,10 +1388,9 @@ pub const LRUCache = struct {
 
     pub fn init(allocator: Allocator, capacity: usize, max_memory: usize) Self {
         return Self{
-            .entries = StringHashMap(LRUCacheEntry).init(allocator),
-            .access_order = ArrayList(usize).init(allocator),
-            .key_to_order_idx = StringHashMap(usize).init(allocator),
-            .order_idx_to_key = ArrayList([]const u8).init(allocator),
+            .map = StringHashMap(*Entry).init(allocator),
+            .head = null,
+            .tail = null,
             .capacity = capacity,
             .current_size = 0,
             .max_memory = max_memory,
@@ -1452,24 +1403,51 @@ pub const LRUCache = struct {
     }
 
     pub fn deinit(self: *Self) void {
-        var iter = self.entries.iterator();
+        var iter = self.map.iterator();
         while (iter.next()) |entry| {
-            self.allocator.free(entry.key_ptr.*);
-            var cache_entry = entry.value_ptr;
-            cache_entry.deinit();
+            const e = entry.value_ptr.*;
+            self.allocator.free(e.key);
+            self.allocator.free(e.value);
+            self.allocator.destroy(e);
         }
-        self.entries.deinit();
-        self.access_order.deinit();
-        self.key_to_order_idx.deinit();
-        self.order_idx_to_key.deinit();
+        self.map.deinit();
+    }
+
+    fn unlink(self: *Self, node: *Entry) void {
+        if (node.prev) |prev| {
+            prev.next = node.next;
+        } else {
+            self.head = node.next;
+        }
+
+        if (node.next) |next| {
+            next.prev = node.prev;
+        } else {
+            self.tail = node.prev;
+        }
+    }
+
+    fn insertHead(self: *Self, node: *Entry) void {
+        node.prev = null;
+        node.next = self.head;
+
+        if (self.head) |head| {
+            head.prev = node;
+        }
+        self.head = node;
+
+        if (self.tail == null) {
+            self.tail = node;
+        }
     }
 
     pub fn get(self: *Self, key: []const u8) ?[]const u8 {
-        if (self.entries.getPtr(key)) |entry| {
-            entry.touch();
-            self.moveToFront(key);
+        if (self.map.get(key)) |node_ptr| {
+            const node = node_ptr.*;
+            self.unlink(node);
+            self.insertHead(node);
             self.hits += 1;
-            return entry.value;
+            return node.value;
         }
         self.misses += 1;
         return null;
@@ -1478,114 +1456,81 @@ pub const LRUCache = struct {
     pub fn put(self: *Self, key: []const u8, value: []const u8) !void {
         const entry_size = key.len + value.len;
 
-        while (self.current_size >= self.capacity or
-               (self.current_memory + entry_size > self.max_memory and self.current_size > 0)) {
-            if (!self.evictLRU()) {
-                break;
-            }
+        if (self.map.get(key)) |node_ptr| {
+            const node = node_ptr.*;
+            self.unlink(node);
+            self.current_memory -= (node.key.len + node.value.len);
+            self.allocator.free(node.key);
+            self.allocator.free(node.value);
+
+            node.key = try self.allocator.dupe(u8, key);
+            node.value = try self.allocator.dupe(u8, value);
+            self.current_memory += entry_size;
+
+            self.insertHead(node);
+            return;
         }
 
-        if (self.entries.getPtr(key)) |existing| {
-            self.current_memory -= existing.size;
-            existing.deinit();
-            var new_entry = try LRUCacheEntry.init(self.allocator, key, value);
-            existing.* = new_entry;
-            self.current_memory += new_entry.size;
-            self.moveToFront(key);
-        } else {
-            var new_entry = try LRUCacheEntry.init(self.allocator, key, value);
-            errdefer new_entry.deinit();
-
-            const key_copy = try self.allocator.dupe(u8, key);
-            errdefer self.allocator.free(key_copy);
-
-            try self.entries.put(key_copy, new_entry);
-
-            const order_idx = self.order_idx_to_key.items.len;
-            try self.order_idx_to_key.append(key_copy);
-            try self.key_to_order_idx.put(key_copy, order_idx);
-            try self.access_order.append(order_idx);
-
-            self.current_size += 1;
-            self.current_memory += new_entry.size;
+        while ((self.current_size >= self.capacity) or (self.current_memory + entry_size > self.max_memory and self.current_size > 0)) {
+            if (!self.evict()) break;
         }
+
+        const node = try self.allocator.create(Entry);
+        node.* = Entry{
+            .key = try self.allocator.dupe(u8, key),
+            .value = try self.allocator.dupe(u8, value),
+            .prev = null,
+            .next = null,
+        };
+        self.current_memory += entry_size;
+
+        try self.map.put(node.key, node);
+        self.insertHead(node);
+        self.current_size += 1;
     }
 
-    fn moveToFront(self: *Self, key: []const u8) void {
-        if (self.key_to_order_idx.get(key)) |order_idx| {
-            var i: usize = 0;
-            while (i < self.access_order.items.len) {
-                if (self.access_order.items[i] == order_idx) {
-                    const removed = self.access_order.orderedRemove(i);
-                    self.access_order.append(removed) catch return;
-                    return;
-                }
-                i += 1;
-            }
-        }
-    }
+    fn evict(self: *Self) bool {
+        if (self.tail == null) return false;
 
-    fn evictLRU(self: *Self) bool {
-        if (self.access_order.items.len == 0) {
-            return false;
-        }
+        const lru = self.tail.?;
+        self.unlink(lru);
 
-        const lru_order_idx = self.access_order.orderedRemove(0);
-        if (lru_order_idx >= self.order_idx_to_key.items.len) {
-            return false;
-        }
+        _ = self.map.remove(lru.key);
+        self.allocator.free(lru.key);
+        self.allocator.free(lru.value);
+        self.allocator.destroy(lru);
 
-        const lru_key = self.order_idx_to_key.items[lru_order_idx];
-
-        if (self.entries.fetchRemove(lru_key)) |removed| {
-            var entry = removed.value;
-            self.current_memory -= entry.size;
-            self.current_size -= 1;
-            self.evictions += 1;
-            entry.deinit();
-            _ = self.key_to_order_idx.remove(lru_key);
-            self.allocator.free(removed.key);
-            return true;
-        }
-        return false;
+        self.current_size -= 1;
+        self.current_memory -= (lru.key.len + lru.value.len);
+        self.evictions += 1;
+        return true;
     }
 
     pub fn remove(self: *Self, key: []const u8) bool {
-        if (self.entries.fetchRemove(key)) |removed| {
-            var entry = removed.value;
-            self.current_memory -= entry.size;
+        if (self.map.fetchRemove(key)) |kv| {
+            const node = kv.value;
+            self.unlink(node);
+            self.allocator.free(node.key);
+            self.allocator.free(node.value);
+            self.allocator.destroy(node);
             self.current_size -= 1;
-            entry.deinit();
-
-            if (self.key_to_order_idx.get(key)) |order_idx| {
-                var i: usize = 0;
-                while (i < self.access_order.items.len) {
-                    if (self.access_order.items[i] == order_idx) {
-                        _ = self.access_order.orderedRemove(i);
-                        break;
-                    }
-                    i += 1;
-                }
-                _ = self.key_to_order_idx.remove(key);
-            }
-            self.allocator.free(removed.key);
+            self.current_memory -= (node.key.len + node.value.len);
             return true;
         }
         return false;
     }
 
     pub fn clear(self: *Self) void {
-        var iter = self.entries.iterator();
+        var iter = self.map.iterator();
         while (iter.next()) |entry| {
-            self.allocator.free(entry.key_ptr.*);
-            var cache_entry = entry.value_ptr;
-            cache_entry.deinit();
+            const node = entry.value_ptr.*;
+            self.allocator.free(node.key);
+            self.allocator.free(node.value);
+            self.allocator.destroy(node);
         }
-        self.entries.clearRetainingCapacity();
-        self.access_order.clearRetainingCapacity();
-        self.key_to_order_idx.clearRetainingCapacity();
-        self.order_idx_to_key.clearRetainingCapacity();
-
+        self.map.clearRetainingCapacity();
+        self.head = null;
+        self.tail = null;
         self.current_size = 0;
         self.current_memory = 0;
     }
@@ -1607,7 +1552,7 @@ pub const LRUCache = struct {
 
 pub const TreeIdContext = struct {
     pub fn hash(_: @This(), key: [32]u8) u64 {
-        var hasher = std.hash.Wyhash.init(blk: { var seed_buf: [8]u8 = undefined; std.crypto.random.bytes(&seed_buf); break :blk std.mem.readInt(u64, &seed_buf, .Little); });
+        var hasher = std.hash.Wyhash.init(0);
         hasher.update(&key);
         return hasher.final();
     }
@@ -1660,24 +1605,19 @@ pub const FNDSManager = struct {
     pub fn deinit(self: *Self) void {
         var tree_iter = self.fractal_trees.iterator();
         while (tree_iter.next()) |entry| {
-            var tree = entry.value_ptr;
-            tree.deinit();
+            entry.value_ptr.deinit();
         }
         self.fractal_trees.deinit();
 
         var index_iter = self.indices.iterator();
         while (index_iter.next()) |entry| {
-            var index = entry.value_ptr;
-            index.deinit();
+            entry.value_ptr.deinit();
         }
         self.indices.deinit();
 
         self.cache.deinit();
 
-        var i: usize = 0;
-        while (i < self.index_keys.items.len) : (i += 1) {
-            self.allocator.free(self.index_keys.items[i]);
-        }
+        for (self.index_keys.items) |k| self.allocator.free(k);
         self.index_keys.deinit();
     }
 
@@ -1835,14 +1775,14 @@ pub const FNDSManager = struct {
 
     pub fn searchInTree(self: *Self, tree_id: [32]u8, node_id: []const u8) ?*FractalNodeData {
         const cache_key = self.buildCacheKey(tree_id, node_id);
-        if (self.cacheGet(&cache_key)) |_| {
-            if (self.getTree(tree_id)) |tree| {
-                return tree.search(node_id);
-            }
-        }
+        _ = self.cacheGet(&cache_key);
 
         if (self.getTree(tree_id)) |tree| {
-            return tree.search(node_id);
+            const node = tree.search(node_id);
+            if (node) |n| {
+                _ = self.cachePut(&cache_key, n.data) catch {};
+            }
+            return node;
         }
         return null;
     }

@@ -1,11 +1,55 @@
 const std = @import("std");
+
 const types = @import("core/types.zig");
 const tensor_mod = @import("core/tensor.zig");
+const io_mod = @import("core/io.zig");
+const memory_mod = @import("core/memory.zig");
+const model_io_mod = @import("core/model_io.zig");
+
 const rsf_mod = @import("processor/rsf.zig");
 const mgt_mod = @import("tokenizer/mgt.zig");
 const sfd_mod = @import("optimizer/sfd.zig");
 const ssi_mod = @import("index/ssi.zig");
 const ranker_mod = @import("ranker/ranker.zig");
+
+const accel_interface = @import("hw/accel/accel_interface.zig");
+const cuda_bindings = @import("hw/accel/cuda_bindings.zig");
+const futhark_bindings = @import("hw/accel/futhark_bindings.zig");
+const fractal_lpu = @import("hw/accel/fractal_lpu.zig");
+
+const distributed_trainer = @import("distributed/distributed_trainer.zig");
+const distributed_trainer_futhark = @import("distributed/distributed_trainer_futhark.zig");
+const gpu_coordinator = @import("distributed/gpu_coordinator.zig");
+const modal_gpu = @import("distributed/modal_gpu.zig");
+const nccl_bindings = @import("distributed/nccl_bindings.zig");
+
+const core_relational = @import("core_relational/mod.zig");
+const chaos_core = @import("core_relational/chaos_core.zig");
+const crev_pipeline = @import("core_relational/crev_pipeline.zig");
+const dataset_obfuscation = @import("core_relational/dataset_obfuscation.zig");
+const esso_optimizer = @import("core_relational/esso_optimizer.zig");
+const fnds = @import("core_relational/fnds.zig");
+const formal_verification = @import("core_relational/formal_verification.zig");
+const ibm_quantum = @import("core_relational/ibm_quantum.zig");
+const nsir_core = @import("core_relational/nsir_core.zig");
+const quantum_hardware = @import("core_relational/quantum_hardware.zig");
+const quantum_logic = @import("core_relational/quantum_logic.zig");
+const quantum_task_adapter = @import("core_relational/quantum_task_adapter.zig");
+const r_gpu = @import("core_relational/r_gpu.zig");
+const reasoning_orchestrator = @import("core_relational/reasoning_orchestrator.zig");
+const safety = @import("core_relational/safety.zig");
+const security_proofs = @import("core_relational/security_proofs.zig");
+const signal_propagation = @import("core_relational/signal_propagation.zig");
+const surprise_memory = @import("core_relational/surprise_memory.zig");
+const temporal_graph = @import("core_relational/temporal_graph.zig");
+const type_theory = @import("core_relational/type_theory.zig");
+const verified_inference_engine = @import("core_relational/verified_inference_engine.zig");
+const vpu = @import("core_relational/vpu.zig");
+const z_runtime = @import("core_relational/z_runtime.zig");
+const zk_verification = @import("core_relational/zk_verification.zig");
+const c_api = @import("core_relational/c_api.zig");
+
+const inference_server = @import("api/inference_server.zig");
 
 fn fabsf(x: f32) f32 {
     return if (x < 0) -x else x;
