@@ -29,7 +29,7 @@ mode = "sequential"
 [[workflows.workflow.tasks]]
 task = "shell.exec"
 args = """
-echo \" szia innen irok mert sima izenetet nem tudok mer t pont a kuldes gomb nal tort be a telefonom lep ernyoje.. a ./hw rol Create a shell script that creates a txt file containing the complete code of all created files from all subfolders, etc., but literally the complete code—you cannot abbreviate or omit any files. However, do not include very long dependencies, modules, packages, root system files, or git, and write the file name and path before each file. ""  \""""
+echo \" szia innen irok mert sima izenetet nem tudok mer t pont a kuldes gomb nal tort be a telefonom lep ernyoje.. a src/hw rol Create a shell script that creates a txt file containing the complete code of all created files from all subfolders, etc., but literally the complete code—you cannot abbreviate or omit any files. However, do not include very long dependencies, modules, packages, root system files, or git, and write the file name and path before each file. ""  \""""
 
 [[workflows.workflow]]
 name = "javit"

@@ -1,0 +1,4073 @@
+========================================
+FILE: src/hw/accel/accel_interface.zig
+========================================
+
+const std = @import("std");
+const cuda = @import("cuda_bindings.zig");
+const futhark = @import("futhark_bindings.zig");
+
+pub const AccelError = error{
+    FutharkConfigFailed,
+    FutharkContextFailed,
+    FutharkSyncFailed,
+    FutharkArrayNewFailed,
+    FutharkValuesFailed,
+    FutharkForwardFailed,
+    FutharkTrainingStepFailed,
+    FutharkScaleWeightsFailed,
+    FutharkShapeFailed,
+    CudaHostAllocFailed,
+    CudaFreeFailed,
+    NullPointer,
+    InvalidDimensions,
+    AllocationFailed,
+    PartialRowCleanup,
+};
+
+pub const FutharkContext = struct {
+    ctx: ?*futhark.struct_futhark_context,
+
+    const Self = @This();
+
+    pub fn init() AccelError!Self {
+        const cfg = futhark.futhark_context_config_new();
+        if (cfg == null) return AccelError.FutharkConfigFailed;
+
+        futhark.futhark_context_config_set_device(cfg, 0);
+        futhark.futhark_context_config_set_default_group_size(cfg, 256);
+        futhark.futhark_context_config_set_default_num_groups(cfg, 128);
+        futhark.futhark_context_config_set_default_tile_size(cfg, 32);
+
+        const ctx = futhark.futhark_context_new(cfg);
+        futhark.futhark_context_config_free(cfg);
+
+        if (ctx == null) return AccelError.FutharkContextFailed;
+
+        if (futhark.futhark_context_sync(ctx) != 0) {
+            futhark.futhark_context_free(ctx);
+            return AccelError.FutharkSyncFailed;
+        }
+
+        return Self{ .ctx = ctx };
+    }
+
+    pub fn deinit(self: *Self) void {
+        if (self.ctx) |ctx| {
+            futhark.futhark_context_free(ctx);
+            self.ctx = null;
+        }
+    }
+
+    pub fn sync(self: *Self) AccelError!void {
+        if (self.ctx == null) return AccelError.NullPointer;
+        if (futhark.futhark_context_sync(self.ctx) != 0) {
+            return AccelError.FutharkSyncFailed;
+        }
+    }
+
+    pub fn getDataPointer(self: *Self, array: *FutharkArray2DF16) AccelError!*anyopaque {
+        if (self.ctx == null) return AccelError.NullPointer;
+        if (array.arr == null) return AccelError.NullPointer;
+
+        const raw_ptr = futhark.futhark_values_raw_f16_2d(self.ctx, array.arr);
+        if (raw_ptr == null) {
+            return AccelError.NullPointer;
+        }
+
+        return raw_ptr.?;
+    }
+};
+
+pub const PinnedMemory = struct {
+    ptr: ?*anyopaque,
+    size: usize,
+
+    const Self = @This();
+
+    pub fn alloc(size: usize) AccelError!Self {
+        if (size == 0) {
+            return Self{ .ptr = null, .size = 0 };
+        }
+
+        var ptr: ?*anyopaque = null;
+        const err = cuda.cudaHostAlloc(&ptr, size, cuda.cudaHostAllocDefault);
+        if (err != cuda.cudaSuccess) {
+            return AccelError.CudaHostAllocFailed;
+        }
+
+        return Self{
+            .ptr = ptr,
+            .size = size,
+        };
+    }
+
+    pub fn free(self: *Self) void {
+        if (self.ptr) |p| {
+            _ = cuda.cudaFreeHost(p);
+            self.ptr = null;
+            self.size = 0;
+        }
+    }
+
+    pub fn asSlice(self: *Self, comptime T: type) ?[]T {
+        if (self.ptr == null) return null;
+        if (self.size == 0) return &[_]T{};
+        const count = self.size / @sizeOf(T);
+        if (count == 0) return &[_]T{};
+        const aligned: [*]T = @ptrCast(@alignCast(self.ptr.?));
+        return aligned[0..count];
+    }
+};
+
+pub const FutharkArray2DF16 = struct {
+    arr: ?*futhark.struct_futhark_f16_2d,
+    rows: usize,
+    cols: usize,
+
+    const Self = @This();
+
+    pub fn new(ctx: *FutharkContext, data: []const []const f16) AccelError!Self {
+        if (ctx.ctx == null) return AccelError.NullPointer;
+        if (data.len == 0) return AccelError.InvalidDimensions;
+
+        const rows = data.len;
+        const cols = data[0].len;
+        if (cols == 0) return AccelError.InvalidDimensions;
+
+        for (data) |row| {
+            if (row.len != cols) return AccelError.InvalidDimensions;
+        }
+
+        const total = rows * cols;
+        var flat_data = std.ArrayList(f16).init(std.heap.page_allocator);
+        defer flat_data.deinit();
+
+        flat_data.ensureTotalCapacity(total) catch return AccelError.AllocationFailed;
+
+        for (data) |row| {
+            flat_data.appendSlice(row) catch return AccelError.AllocationFailed;
+        }
+
+        const arr = futhark.futhark_new_f16_2d(
+            ctx.ctx,
+            @ptrCast(flat_data.items.ptr),
+            @intCast(rows),
+            @intCast(cols),
+        );
+        if (arr == null) return AccelError.FutharkArrayNewFailed;
+
+        return Self{ .arr = arr, .rows = rows, .cols = cols };
+    }
+
+    pub fn newFromFlat(ctx: *FutharkContext, flat_data: []const f16, rows: usize, cols: usize) AccelError!Self {
+        if (ctx.ctx == null) return AccelError.NullPointer;
+        if (rows == 0 or cols == 0) return AccelError.InvalidDimensions;
+        if (flat_data.len != rows * cols) return AccelError.InvalidDimensions;
+
+        const arr = futhark.futhark_new_f16_2d(
+            ctx.ctx,
+            @ptrCast(flat_data.ptr),
+            @intCast(rows),
+            @intCast(cols),
+        );
+        if (arr == null) return AccelError.FutharkArrayNewFailed;
+
+        return Self{ .arr = arr, .rows = rows, .cols = cols };
+    }
+
+    pub fn newZeros(ctx: *FutharkContext, rows: usize, cols: usize) AccelError!Self {
+        if (ctx.ctx == null) return AccelError.NullPointer;
+        if (rows == 0 or cols == 0) return AccelError.InvalidDimensions;
+
+        const total = rows * cols;
+        const zeros = std.heap.page_allocator.alloc(f16, total) catch return AccelError.AllocationFailed;
+        defer std.heap.page_allocator.free(zeros);
+        @memset(zeros, 0);
+
+        const arr = futhark.futhark_new_f16_2d(
+            ctx.ctx,
+            @ptrCast(zeros.ptr),
+            @intCast(rows),
+            @intCast(cols),
+        );
+        if (arr == null) return AccelError.FutharkArrayNewFailed;
+
+        return Self{ .arr = arr, .rows = rows, .cols = cols };
+    }
+
+    pub fn free(self: *Self, ctx: *FutharkContext) void {
+        if (self.arr) |arr| {
+            _ = futhark.futhark_free_f16_2d(ctx.ctx, arr);
+            self.arr = null;
+            self.rows = 0;
+            self.cols = 0;
+        }
+    }
+
+    pub fn values(self: *Self, ctx: *FutharkContext, allocator: std.mem.Allocator) AccelError![][]f16 {
+        if (ctx.ctx == null) return AccelError.NullPointer;
+        if (self.arr == null) return AccelError.NullPointer;
+
+        var dims: [2]i64 = undefined;
+        if (futhark.futhark_shape_f16_2d(ctx.ctx, self.arr, &dims) != 0) {
+            return AccelError.FutharkShapeFailed;
+        }
+        const rows = @as(usize, @intCast(dims[0]));
+        const cols = @as(usize, @intCast(dims[1]));
+
+        if (rows == 0 or cols == 0) {
+            return allocator.alloc([]f16, 0) catch return AccelError.AllocationFailed;
+        }
+
+        const flat = allocator.alloc(f16, rows * cols) catch return AccelError.AllocationFailed;
+        defer allocator.free(flat);
+
+        if (futhark.futhark_values_f16_2d(ctx.ctx, self.arr, @ptrCast(flat.ptr)) != 0) {
+            return AccelError.FutharkValuesFailed;
+        }
+
+        const result = allocator.alloc([]f16, rows) catch return AccelError.AllocationFailed;
+        var i: usize = 0;
+        while (i < rows) : (i += 1) {
+            result[i] = allocator.alloc(f16, cols) catch {
+                var j: usize = 0;
+                while (j < i) : (j += 1) {
+                    allocator.free(result[j]);
+                }
+                allocator.free(result);
+                return AccelError.PartialRowCleanup;
+            };
+            @memcpy(result[i], flat[i * cols .. (i + 1) * cols]);
+        }
+
+        return result;
+    }
+};
+
+pub const RSFAccelerator = struct {
+    ctx: FutharkContext,
+    weights_s: FutharkArray2DF16,
+    weights_t: FutharkArray2DF16,
+    velocity_s: FutharkArray2DF16,
+    velocity_t: FutharkArray2DF16,
+    model_dim: usize,
+    initialized: bool,
+
+    const Self = @This();
+
+    pub fn init(model_dim: usize) AccelError!Self {
+        if (model_dim == 0) return AccelError.InvalidDimensions;
+
+        var ctx = try FutharkContext.init();
+        errdefer ctx.deinit();
+
+        var weights_s = try FutharkArray2DF16.newZeros(&ctx, model_dim, model_dim);
+        errdefer weights_s.free(&ctx);
+
+        var weights_t = try FutharkArray2DF16.newZeros(&ctx, model_dim, model_dim);
+        errdefer weights_t.free(&ctx);
+
+        var velocity_s = try FutharkArray2DF16.newZeros(&ctx, model_dim, model_dim);
+        errdefer velocity_s.free(&ctx);
+
+        var velocity_t = try FutharkArray2DF16.newZeros(&ctx, model_dim, model_dim);
+        errdefer velocity_t.free(&ctx);
+
+        return Self{
+            .ctx = ctx,
+            .weights_s = weights_s,
+            .weights_t = weights_t,
+            .velocity_s = velocity_s,
+            .velocity_t = velocity_t,
+            .model_dim = model_dim,
+            .initialized = true,
+        };
+    }
+
+    pub fn deinit(self: *Self) void {
+        if (!self.initialized) return;
+
+        self.velocity_t.free(&self.ctx);
+        self.velocity_s.free(&self.ctx);
+        self.weights_t.free(&self.ctx);
+        self.weights_s.free(&self.ctx);
+        self.ctx.deinit();
+        self.initialized = false;
+    }
+
+    pub fn forward(self: *Self, input: *FutharkArray2DF16) AccelError!FutharkArray2DF16 {
+        if (!self.initialized) return AccelError.NullPointer;
+        if (self.ctx.ctx == null) return AccelError.NullPointer;
+        if (input.arr == null) return AccelError.NullPointer;
+        if (self.weights_s.arr == null) return AccelError.NullPointer;
+        if (self.weights_t.arr == null) return AccelError.NullPointer;
+
+        var output: ?*futhark.struct_futhark_f16_2d = null;
+        const result = futhark.futhark_entry_rsf_forward(
+            self.ctx.ctx,
+            &output,
+            input.arr,
+            self.weights_s.arr,
+            self.weights_t.arr,
+        );
+
+        if (result != 0) {
+            return AccelError.FutharkForwardFailed;
+        }
+
+        if (output == null) {
+            return AccelError.NullPointer;
+        }
+
+        return FutharkArray2DF16{
+            .arr = output,
+            .rows = input.rows,
+            .cols = input.cols,
+        };
+    }
+
+    pub fn trainingStep(
+        self: *Self,
+        inputs: *FutharkArray2DF16,
+        targets: *FutharkArray2DF16,
+        learning_rate: f16,
+        momentum: f16,
+    ) AccelError!f16 {
+        if (!self.initialized) return AccelError.NullPointer;
+        if (self.ctx.ctx == null) return AccelError.NullPointer;
+        if (inputs.arr == null or targets.arr == null) return AccelError.NullPointer;
+        if (self.weights_s.arr == null or self.weights_t.arr == null) return AccelError.NullPointer;
+        if (self.velocity_s.arr == null or self.velocity_t.arr == null) return AccelError.NullPointer;
+
+        var new_ws: ?*futhark.struct_futhark_f16_2d = null;
+        var new_wt: ?*futhark.struct_futhark_f16_2d = null;
+        var new_vs: ?*futhark.struct_futhark_f16_2d = null;
+        var new_vt: ?*futhark.struct_futhark_f16_2d = null;
+        var loss: u16 = 0;
+
+        const lr_bits: u16 = @bitCast(learning_rate);
+        const momentum_bits: u16 = @bitCast(momentum);
+
+        const result = futhark.futhark_entry_training_step(
+            self.ctx.ctx,
+            &new_ws,
+            &new_wt,
+            &new_vs,
+            &new_vt,
+            &loss,
+            inputs.arr,
+            targets.arr,
+            self.weights_s.arr,
+            self.weights_t.arr,
+            self.velocity_s.arr,
+            self.velocity_t.arr,
+            lr_bits,
+            momentum_bits,
+        );
+
+        if (result != 0) {
+            return AccelError.FutharkTrainingStepFailed;
+        }
+
+        if (new_ws == null or new_wt == null or new_vs == null or new_vt == null) {
+            return AccelError.NullPointer;
+        }
+
+        const old_ws = self.weights_s.arr;
+        const old_wt = self.weights_t.arr;
+        const old_vs = self.velocity_s.arr;
+        const old_vt = self.velocity_t.arr;
+
+        self.weights_s.arr = new_ws;
+        self.weights_t.arr = new_wt;
+        self.velocity_s.arr = new_vs;
+        self.velocity_t.arr = new_vt;
+
+        _ = futhark.futhark_free_f16_2d(self.ctx.ctx, old_ws);
+        _ = futhark.futhark_free_f16_2d(self.ctx.ctx, old_wt);
+        _ = futhark.futhark_free_f16_2d(self.ctx.ctx, old_vs);
+        _ = futhark.futhark_free_f16_2d(self.ctx.ctx, old_vt);
+
+        const loss_f16: f16 = @bitCast(loss);
+        return loss_f16;
+    }
+
+    pub fn scaleWeights(self: *Self, scale_factor: f16) AccelError!void {
+        if (!self.initialized) return AccelError.NullPointer;
+        if (self.ctx.ctx == null) return AccelError.NullPointer;
+        if (self.weights_s.arr == null or self.weights_t.arr == null) return AccelError.NullPointer;
+
+        const scale_f32: f32 = @floatCast(scale_factor);
+        if (scale_f32 == 0.0) return AccelError.InvalidDimensions;
+
+        const result_s = futhark.futhark_entry_scale_weights_inplace(
+            self.ctx.ctx,
+            self.weights_s.arr,
+            scale_f32,
+        );
+
+        if (result_s != 0) {
+            return AccelError.FutharkScaleWeightsFailed;
+        }
+
+        const result_t = futhark.futhark_entry_scale_weights_inplace(
+            self.ctx.ctx,
+            self.weights_t.arr,
+            scale_f32,
+        );
+
+        if (result_t != 0) {
+            return AccelError.FutharkScaleWeightsFailed;
+        }
+    }
+
+    pub fn getWeightsSDataPointer(self: *Self) AccelError!*anyopaque {
+        if (!self.initialized) return AccelError.NullPointer;
+        return self.ctx.getDataPointer(&self.weights_s);
+    }
+
+    pub fn getWeightsTDataPointer(self: *Self) AccelError!*anyopaque {
+        if (!self.initialized) return AccelError.NullPointer;
+        return self.ctx.getDataPointer(&self.weights_t);
+    }
+
+    pub fn sync(self: *Self) AccelError!void {
+        if (!self.initialized) return AccelError.NullPointer;
+        return self.ctx.sync();
+    }
+
+    pub fn setWeightsS(self: *Self, data: []const f16, rows: usize, cols: usize) AccelError!void {
+        if (!self.initialized) return AccelError.NullPointer;
+        if (rows == 0 or cols == 0) return AccelError.InvalidDimensions;
+        if (data.len != rows * cols) return AccelError.InvalidDimensions;
+
+        self.weights_s.free(&self.ctx);
+        self.weights_s = try FutharkArray2DF16.newFromFlat(&self.ctx, data, rows, cols);
+    }
+
+    pub fn setWeightsT(self: *Self, data: []const f16, rows: usize, cols: usize) AccelError!void {
+        if (!self.initialized) return AccelError.NullPointer;
+        if (rows == 0 or cols == 0) return AccelError.InvalidDimensions;
+        if (data.len != rows * cols) return AccelError.InvalidDimensions;
+
+        self.weights_t.free(&self.ctx);
+        self.weights_t = try FutharkArray2DF16.newFromFlat(&self.ctx, data, rows, cols);
+    }
+};
+
+
+========================================
+FILE: src/hw/accel/cuda_bindings.zig
+========================================
+
+pub const cudaError_t = c_uint;
+pub const cudaSuccess: cudaError_t = 0;
+pub const cudaErrorInvalidValue: cudaError_t = 1;
+pub const cudaErrorMemoryAllocation: cudaError_t = 2;
+pub const cudaErrorInitializationError: cudaError_t = 3;
+pub const cudaErrorLaunchFailure: cudaError_t = 4;
+pub const cudaErrorLaunchTimeout: cudaError_t = 6;
+pub const cudaErrorLaunchOutOfResources: cudaError_t = 7;
+pub const cudaErrorInvalidDeviceFunction: cudaError_t = 8;
+pub const cudaErrorInvalidConfiguration: cudaError_t = 9;
+pub const cudaErrorInvalidDevice: cudaError_t = 10;
+pub const cudaErrorInvalidMemcpyDirection: cudaError_t = 21;
+
+pub const cudaHostAllocDefault: c_uint = 0;
+pub const cudaHostAllocPortable: c_uint = 1;
+pub const cudaHostAllocMapped: c_uint = 2;
+pub const cudaHostAllocWriteCombined: c_uint = 4;
+
+pub const cudaMemcpyHostToHost: c_uint = 0;
+pub const cudaMemcpyHostToDevice: c_uint = 1;
+pub const cudaMemcpyDeviceToHost: c_uint = 2;
+pub const cudaMemcpyDeviceToDevice: c_uint = 3;
+pub const cudaMemcpyDefault: c_uint = 4;
+
+pub const cudaStream_t = ?*anyopaque;
+
+pub extern "c" fn cudaHostAlloc(ptr: *?*anyopaque, size: usize, flags: c_uint) cudaError_t;
+pub extern "c" fn cudaFreeHost(ptr: ?*anyopaque) cudaError_t;
+pub extern "c" fn cudaMalloc(devPtr: *?*anyopaque, size: usize) cudaError_t;
+pub extern "c" fn cudaFree(devPtr: ?*anyopaque) cudaError_t;
+pub extern "c" fn cudaMemcpy(dst: ?*anyopaque, src: ?*const anyopaque, count: usize, kind: c_uint) cudaError_t;
+pub extern "c" fn cudaMemcpyAsync(dst: ?*anyopaque, src: ?*const anyopaque, count: usize, kind: c_uint, stream: cudaStream_t) cudaError_t;
+pub extern "c" fn cudaMemset(devPtr: ?*anyopaque, value: c_int, count: usize) cudaError_t;
+pub extern "c" fn cudaDeviceSynchronize() cudaError_t;
+pub extern "c" fn cudaStreamSynchronize(stream: cudaStream_t) cudaError_t;
+pub extern "c" fn cudaGetLastError() cudaError_t;
+pub extern "c" fn cudaPeekAtLastError() cudaError_t;
+pub extern "c" fn cudaGetErrorString(err: cudaError_t) [*:0]const u8;
+pub extern "c" fn cudaGetErrorName(err: cudaError_t) [*:0]const u8;
+pub extern "c" fn cudaStreamCreate(pStream: *cudaStream_t) cudaError_t;
+pub extern "c" fn cudaStreamDestroy(stream: cudaStream_t) cudaError_t;
+pub extern "c" fn cudaGetDeviceCount(count: *c_int) cudaError_t;
+pub extern "c" fn cudaSetDevice(device: c_int) cudaError_t;
+pub extern "c" fn cudaGetDevice(device: *c_int) cudaError_t;
+
+pub const CudaError = error{
+    InvalidValue,
+    MemoryAllocation,
+    InitializationError,
+    LaunchFailure,
+    LaunchTimeout,
+    LaunchOutOfResources,
+    InvalidDeviceFunction,
+    InvalidConfiguration,
+    InvalidDevice,
+    InvalidMemcpyDirection,
+    Unknown,
+};
+
+pub fn toError(err: cudaError_t) CudaError!void {
+    return switch (err) {
+        cudaSuccess => {},
+        cudaErrorInvalidValue => CudaError.InvalidValue,
+        cudaErrorMemoryAllocation => CudaError.MemoryAllocation,
+        cudaErrorInitializationError => CudaError.InitializationError,
+        cudaErrorLaunchFailure => CudaError.LaunchFailure,
+        cudaErrorLaunchTimeout => CudaError.LaunchTimeout,
+        cudaErrorLaunchOutOfResources => CudaError.LaunchOutOfResources,
+        cudaErrorInvalidDeviceFunction => CudaError.InvalidDeviceFunction,
+        cudaErrorInvalidConfiguration => CudaError.InvalidConfiguration,
+        cudaErrorInvalidDevice => CudaError.InvalidDevice,
+        cudaErrorInvalidMemcpyDirection => CudaError.InvalidMemcpyDirection,
+        else => CudaError.Unknown,
+    };
+}
+
+
+========================================
+FILE: src/hw/accel/fractal_lpu.zig
+========================================
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+
+pub const FractalDimensionConfig = struct {
+    hausdorff_dim: f64,
+    box_counting_levels: usize,
+    min_tile_size: usize,
+    max_tile_size: usize,
+    coherence_threshold: f64,
+    load_balance_factor: f64,
+
+    pub fn default(total_mem: usize) FractalDimensionConfig {
+        return .{
+            .hausdorff_dim = 1.5,
+            .box_counting_levels = 4,
+            .min_tile_size = 4096,
+            .max_tile_size = total_mem,
+            .coherence_threshold = 0.7,
+            .load_balance_factor = 2.0,
+        };
+    }
+};
+
+pub const ComputeUnit = struct {
+    id: usize,
+    base_addr: u64,
+    pending_ops: u64,
+
+    pub fn init(id: usize, base: u64) ComputeUnit {
+        return .{ .id = id, .base_addr = base, .pending_ops = 0 };
+    }
+
+    pub fn reset(self: *ComputeUnit) void {
+        self.pending_ops = 0;
+    }
+};
+
+pub const FractalTile = struct {
+    level: usize,
+    base_addr: u64,
+    size: usize,
+    children: []?*FractalTile,
+    arbiter_id: u32,
+    compute_units: []ComputeUnit,
+    coherence: f64,
+    entanglement_map: std.AutoHashMap(u64, f64),
+    allocator: Allocator,
+
+    const Self = @This();
+
+    pub fn init(allocator: Allocator, level: usize, base: u64, size: usize, coherence: f64) !Self {
+        const clamped_coherence = @max(0.0, @min(1.0, coherence));
+        const safe_level: u5 = @intCast(@min(level, 31));
+        const arbiter_id: u32 = @intCast(level);
+        const num_children: usize = 4;
+        const children = try allocator.alloc(?*FractalTile, num_children);
+        @memset(children, null);
+        const clamped_level: u6 = @intCast(@min(level, 6));
+        const num_cu: usize = @as(usize, 1) << clamped_level;
+        const compute_units = try allocator.alloc(ComputeUnit, num_cu);
+        const cu_size = if (num_cu > 0) size / num_cu else size;
+        var i: usize = 0;
+        while (i < num_cu) : (i += 1) {
+            compute_units[i] = ComputeUnit.init(i, base + i * cu_size);
+        }
+        _ = safe_level;
+        return Self{
+            .level = level,
+            .base_addr = base,
+            .size = size,
+            .children = children,
+            .arbiter_id = arbiter_id,
+            .compute_units = compute_units,
+            .coherence = clamped_coherence,
+            .entanglement_map = std.AutoHashMap(u64, f64).init(allocator),
+            .allocator = allocator,
+        };
+    }
+
+    pub fn deinit(self: *Self) void {
+        for (self.children) |child_opt| {
+            if (child_opt) |child| {
+                child.deinit();
+                self.allocator.destroy(child);
+            }
+        }
+        self.allocator.free(self.children);
+        self.allocator.free(self.compute_units);
+        self.entanglement_map.deinit();
+    }
+
+    pub fn subdivide(self: *Self, config: FractalDimensionConfig) !void {
+        if (self.size <= config.min_tile_size) return;
+        if (self.level >= config.box_counting_levels) return;
+        if (self.children.len < 4) return;
+        const child_size = self.size / 4;
+        if (child_size < config.min_tile_size) return;
+        var idx: usize = 0;
+        while (idx < 4) : (idx += 1) {
+            if (self.children[idx] != null) continue;
+            const child_base = self.base_addr + idx * child_size;
+            const child_coherence = self.coherence * 0.9;
+            const child_ptr = try self.allocator.create(FractalTile);
+            child_ptr.* = try FractalTile.init(self.allocator, self.level + 1, child_base, child_size, child_coherence);
+            self.children[idx] = child_ptr;
+        }
+    }
+
+    pub fn mapSSRGNode(self: *Self, node_hash: u64, weight: f64) !void {
+        const clamped_weight = @max(0.0, @min(1e10, weight));
+        try self.entanglement_map.put(node_hash, clamped_weight);
+        if (self.compute_units.len == 0) return;
+        const cu_idx = node_hash % self.compute_units.len;
+        self.compute_units[cu_idx].pending_ops += 1;
+    }
+
+    pub fn balanceLoad(self: *Self, config: FractalDimensionConfig) void {
+        if (self.compute_units.len < 2) return;
+        var total_ops: u64 = 0;
+        for (self.compute_units) |cu| total_ops += cu.pending_ops;
+        if (total_ops == 0) return;
+        const avg = total_ops / self.compute_units.len;
+        if (avg == 0) return;
+        const max_ops: u64 = @intFromFloat(@as(f64, @floatFromInt(avg)) * config.load_balance_factor);
+        for (self.compute_units) |*cu| {
+            if (cu.pending_ops > max_ops) cu.pending_ops = max_ops;
+        }
+    }
+
+    pub fn executeFixedPoint(self: *Self, input: []const i32, output: []i32) void {
+        if (input.len == 0) return;
+        if (output.len < input.len) return;
+        const num_cu = self.compute_units.len;
+        if (num_cu == 0) {
+            var idx: usize = 0;
+            while (idx < input.len) : (idx += 1) {
+                output[idx] = input[idx];
+            }
+            return;
+        }
+        const clamped_coherence = @max(0.0, @min(1.0, self.coherence));
+        const scale: i64 = @intFromFloat(clamped_coherence * 65536.0);
+        const chunk_size = if (input.len >= num_cu) input.len / num_cu else 1;
+        var cu_idx: usize = 0;
+        while (cu_idx < num_cu) : (cu_idx += 1) {
+            const start = cu_idx * chunk_size;
+            if (start >= input.len) break;
+            const end = if (cu_idx == num_cu - 1) input.len else @min((cu_idx + 1) * chunk_size, input.len);
+            var i = start;
+            while (i < end) : (i += 1) {
+                const input_val: i64 = input[i];
+                const scaled = input_val * scale;
+                const result = @divTrunc(scaled, 65536);
+                if (result > 2147483647) {
+                    output[i] = 2147483647;
+                } else if (result < -2147483648) {
+                    output[i] = -2147483648;
+                } else {
+                    output[i] = @intCast(result);
+                }
+            }
+            self.compute_units[cu_idx].pending_ops = 0;
+        }
+    }
+};
+
+pub const FractalLPU = struct {
+    root_tile: *FractalTile,
+    config: FractalDimensionConfig,
+    total_memory: usize,
+    allocator: Allocator,
+
+    const Self = @This();
+
+    pub fn init(allocator: Allocator, total_mem: usize, hausdorff: f64) !Self {
+        if (total_mem == 0) return error.InvalidMemorySize;
+        const clamped_hausdorff = @max(0.1, @min(3.0, hausdorff));
+        var config = FractalDimensionConfig.default(total_mem);
+        config.hausdorff_dim = clamped_hausdorff;
+        const root = try allocator.create(FractalTile);
+        root.* = try FractalTile.init(allocator, 0, 0, total_mem, 1.0);
+        return Self{
+            .root_tile = root,
+            .config = config,
+            .total_memory = total_mem,
+            .allocator = allocator,
+        };
+    }
+
+    pub fn deinit(self: *Self) void {
+        self.root_tile.deinit();
+        self.allocator.destroy(self.root_tile);
+    }
+
+    pub fn buildHierarchy(self: *Self) !void {
+        try self.root_tile.subdivide(self.config);
+        for (self.root_tile.children) |child_opt| {
+            if (child_opt) |child| {
+                try child.subdivide(self.config);
+            }
+        }
+    }
+
+    pub fn mapNode(self: *Self, node_hash: u64, weight: f64) !void {
+        try self.mapNodeToTile(self.root_tile, node_hash, weight);
+    }
+
+    fn mapNodeToTile(self: *Self, tile: *FractalTile, hash: u64, weight: f64) !void {
+        try tile.mapSSRGNode(hash, weight);
+        if (weight > self.config.coherence_threshold) {
+            for (tile.children) |child_opt| {
+                if (child_opt) |child| {
+                    const child_weight = weight * 0.9;
+                    try self.mapNodeToTile(child, hash, child_weight);
+                    break;
+                }
+            }
+        }
+    }
+
+    pub fn balanceAllTiles(self: *Self) void {
+        self.balanceTileRecursive(self.root_tile);
+    }
+
+    fn balanceTileRecursive(self: *Self, tile: *FractalTile) void {
+        tile.balanceLoad(self.config);
+        for (tile.children) |child_opt| {
+            if (child_opt) |child| {
+                self.balanceTileRecursive(child);
+            }
+        }
+    }
+
+    pub fn processFixedPointBatch(self: *Self, inputs: []const i32, outputs: []i32) void {
+        if (outputs.len < inputs.len) return;
+        self.root_tile.executeFixedPoint(inputs, outputs);
+    }
+
+    pub fn getTotalComputeUnits(self: *Self) usize {
+        return self.countComputeUnits(self.root_tile);
+    }
+
+    fn countComputeUnits(self: *Self, tile: *FractalTile) usize {
+        var count = tile.compute_units.len;
+        for (tile.children) |child_opt| {
+            if (child_opt) |child| {
+                count += self.countComputeUnits(child);
+            }
+        }
+        return count;
+    }
+};
+
+
+========================================
+FILE: src/hw/accel/futhark_bindings.zig
+========================================
+
+pub const struct_futhark_context_config = opaque {};
+pub const struct_futhark_context = opaque {};
+pub const struct_futhark_f16_1d = opaque {};
+pub const struct_futhark_f16_2d = opaque {};
+pub const struct_futhark_f16_3d = opaque {};
+pub const struct_futhark_f32_1d = opaque {};
+pub const struct_futhark_f32_2d = opaque {};
+pub const struct_futhark_f32_3d = opaque {};
+pub const struct_futhark_u64_1d = opaque {};
+pub const struct_futhark_i64_1d = opaque {};
+
+pub extern "c" fn futhark_context_config_new() ?*struct_futhark_context_config;
+pub extern "c" fn futhark_context_config_free(cfg: ?*struct_futhark_context_config) void;
+pub extern "c" fn futhark_context_config_set_device(cfg: ?*struct_futhark_context_config, device: c_int) void;
+pub extern "c" fn futhark_context_config_set_platform(cfg: ?*struct_futhark_context_config, platform: c_int) void;
+pub extern "c" fn futhark_context_config_set_default_group_size(cfg: ?*struct_futhark_context_config, size: c_int) void;
+pub extern "c" fn futhark_context_config_set_default_num_groups(cfg: ?*struct_futhark_context_config, num: c_int) void;
+pub extern "c" fn futhark_context_config_set_default_tile_size(cfg: ?*struct_futhark_context_config, size: c_int) void;
+
+pub extern "c" fn futhark_context_new(cfg: ?*struct_futhark_context_config) ?*struct_futhark_context;
+pub extern "c" fn futhark_context_free(ctx: ?*struct_futhark_context) void;
+pub extern "c" fn futhark_context_sync(ctx: ?*struct_futhark_context) c_int;
+pub extern "c" fn futhark_context_get_error(ctx: ?*struct_futhark_context) ?[*:0]const u8;
+
+pub extern "c" fn futhark_new_f16_1d(ctx: ?*struct_futhark_context, data: ?[*]const u16, dim0: i64) ?*struct_futhark_f16_1d;
+pub extern "c" fn futhark_new_f16_2d(ctx: ?*struct_futhark_context, data: ?[*]const u16, dim0: i64, dim1: i64) ?*struct_futhark_f16_2d;
+pub extern "c" fn futhark_new_f16_3d(ctx: ?*struct_futhark_context, data: ?[*]const u16, dim0: i64, dim1: i64, dim2: i64) ?*struct_futhark_f16_3d;
+pub extern "c" fn futhark_new_f16_2d_from_f32(ctx: ?*struct_futhark_context, data: ?[*]const f32, dim0: i64, dim1: i64) ?*struct_futhark_f16_2d;
+pub extern "c" fn futhark_new_f16_3d_from_f32(ctx: ?*struct_futhark_context, data: ?[*]const f32, dim0: i64, dim1: i64, dim2: i64) ?*struct_futhark_f16_3d;
+
+pub extern "c" fn futhark_free_f16_1d(ctx: ?*struct_futhark_context, arr: ?*struct_futhark_f16_1d) c_int;
+pub extern "c" fn futhark_free_f16_2d(ctx: ?*struct_futhark_context, arr: ?*struct_futhark_f16_2d) c_int;
+pub extern "c" fn futhark_free_f16_3d(ctx: ?*struct_futhark_context, arr: ?*struct_futhark_f16_3d) c_int;
+
+pub extern "c" fn futhark_values_f16_1d(ctx: ?*struct_futhark_context, arr: ?*struct_futhark_f16_1d, data: ?[*]u16) c_int;
+pub extern "c" fn futhark_values_f16_2d(ctx: ?*struct_futhark_context, arr: ?*struct_futhark_f16_2d, data: ?[*]u16) c_int;
+pub extern "c" fn futhark_values_f16_3d(ctx: ?*struct_futhark_context, arr: ?*struct_futhark_f16_3d, data: ?[*]u16) c_int;
+pub extern "c" fn futhark_values_f16_2d_to_f32(ctx: ?*struct_futhark_context, arr: ?*struct_futhark_f16_2d, data: ?[*]f32) c_int;
+pub extern "c" fn futhark_values_f16_3d_to_f32(ctx: ?*struct_futhark_context, arr: ?*struct_futhark_f16_3d, data: ?[*]f32) c_int;
+
+pub extern "c" fn futhark_values_raw_f16_2d(ctx: ?*struct_futhark_context, arr: ?*struct_futhark_f16_2d) ?*anyopaque;
+pub extern "c" fn futhark_shape_f16_2d(ctx: ?*struct_futhark_context, arr: ?*struct_futhark_f16_2d, dims: ?[*]i64) c_int;
+
+pub extern "c" fn futhark_new_f32_1d(ctx: ?*struct_futhark_context, data: ?[*]const f32, dim0: i64) ?*struct_futhark_f32_1d;
+pub extern "c" fn futhark_new_f32_2d(ctx: ?*struct_futhark_context, data: ?[*]const f32, dim0: i64, dim1: i64) ?*struct_futhark_f32_2d;
+pub extern "c" fn futhark_new_f32_3d(ctx: ?*struct_futhark_context, data: ?[*]const f32, dim0: i64, dim1: i64, dim2: i64) ?*struct_futhark_f32_3d;
+pub extern "c" fn futhark_new_u64_1d(ctx: ?*struct_futhark_context, data: ?[*]const u64, dim0: i64) ?*struct_futhark_u64_1d;
+pub extern "c" fn futhark_new_i64_1d(ctx: ?*struct_futhark_context, data: ?[*]const i64, dim0: i64) ?*struct_futhark_i64_1d;
+
+pub extern "c" fn futhark_free_f32_1d(ctx: ?*struct_futhark_context, arr: ?*struct_futhark_f32_1d) void;
+pub extern "c" fn futhark_free_f32_2d(ctx: ?*struct_futhark_context, arr: ?*struct_futhark_f32_2d) void;
+pub extern "c" fn futhark_free_f32_3d(ctx: ?*struct_futhark_context, arr: ?*struct_futhark_f32_3d) void;
+pub extern "c" fn futhark_free_u64_1d(ctx: ?*struct_futhark_context, arr: ?*struct_futhark_u64_1d) void;
+pub extern "c" fn futhark_free_i64_1d(ctx: ?*struct_futhark_context, arr: ?*struct_futhark_i64_1d) void;
+
+pub extern "c" fn futhark_values_f32_1d(ctx: ?*struct_futhark_context, arr: ?*struct_futhark_f32_1d, data: ?[*]f32) c_int;
+pub extern "c" fn futhark_values_f32_2d(ctx: ?*struct_futhark_context, arr: ?*struct_futhark_f32_2d, data: ?[*]f32) c_int;
+pub extern "c" fn futhark_values_f32_3d(ctx: ?*struct_futhark_context, arr: ?*struct_futhark_f32_3d, data: ?[*]f32) c_int;
+pub extern "c" fn futhark_values_u64_1d(ctx: ?*struct_futhark_context, arr: ?*struct_futhark_u64_1d, data: ?[*]u64) c_int;
+pub extern "c" fn futhark_values_i64_1d(ctx: ?*struct_futhark_context, arr: ?*struct_futhark_i64_1d, data: ?[*]i64) c_int;
+
+pub extern "c" fn futhark_entry_matmul(ctx: ?*struct_futhark_context, out: ?*?*struct_futhark_f32_2d, a: ?*struct_futhark_f32_2d, b: ?*struct_futhark_f32_2d) c_int;
+pub extern "c" fn futhark_entry_batch_matmul(ctx: ?*struct_futhark_context, out: ?*?*struct_futhark_f32_3d, a: ?*struct_futhark_f32_3d, b: ?*struct_futhark_f32_3d) c_int;
+pub extern "c" fn futhark_entry_dot(ctx: ?*struct_futhark_context, out: ?*f32, a: ?*struct_futhark_f32_1d, b: ?*struct_futhark_f32_1d) c_int;
+pub extern "c" fn futhark_entry_apply_softmax(ctx: ?*struct_futhark_context, out: ?*?*struct_futhark_f32_1d, x: ?*struct_futhark_f32_1d) c_int;
+pub extern "c" fn futhark_entry_apply_layer_norm(ctx: ?*struct_futhark_context, out: ?*?*struct_futhark_f32_1d, x: ?*struct_futhark_f32_1d, gamma: ?*struct_futhark_f32_1d, beta: ?*struct_futhark_f32_1d, eps: f32) c_int;
+pub extern "c" fn futhark_entry_apply_relu(ctx: ?*struct_futhark_context, out: ?*?*struct_futhark_f32_1d, x: ?*struct_futhark_f32_1d) c_int;
+pub extern "c" fn futhark_entry_apply_gelu(ctx: ?*struct_futhark_context, out: ?*?*struct_futhark_f32_1d, x: ?*struct_futhark_f32_1d) c_int;
+pub extern "c" fn futhark_entry_clip_fisher(ctx: ?*struct_futhark_context, out: ?*?*struct_futhark_f32_1d, fisher: ?*struct_futhark_f32_1d, clip_val: f32) c_int;
+pub extern "c" fn futhark_entry_reduce_gradients(ctx: ?*struct_futhark_context, out: ?*?*struct_futhark_f32_1d, gradients: ?*struct_futhark_f32_2d) c_int;
+pub extern "c" fn futhark_entry_rank_segments(ctx: ?*struct_futhark_context, out: ?*?*struct_futhark_f32_1d, query_hash: u64, segment_hashes: ?*struct_futhark_u64_1d, base_scores: ?*struct_futhark_f32_1d) c_int;
+
+pub extern "c" fn futhark_entry_rsf_forward(ctx: ?*struct_futhark_context, out: ?*?*struct_futhark_f16_2d, input: ?*struct_futhark_f16_2d, weights_s: ?*struct_futhark_f16_2d, weights_t: ?*struct_futhark_f16_2d) c_int;
+pub extern "c" fn futhark_entry_rsf_backward(ctx: ?*struct_futhark_context, out: ?*?*struct_futhark_f16_2d, grad_output: ?*struct_futhark_f16_2d, weights: ?*struct_futhark_f16_2d) c_int;
+pub extern "c" fn futhark_entry_scale_weights_inplace(ctx: ?*struct_futhark_context, weights: ?*struct_futhark_f16_2d, scale: f32) c_int;
+pub extern "c" fn futhark_entry_training_step(
+    ctx: ?*struct_futhark_context,
+    new_weights_s: ?*?*struct_futhark_f16_2d,
+    new_weights_t: ?*?*struct_futhark_f16_2d,
+    new_velocity_s: ?*?*struct_futhark_f16_2d,
+    new_velocity_t: ?*?*struct_futhark_f16_2d,
+    loss: ?*u16,
+    inputs: ?*struct_futhark_f16_2d,
+    targets: ?*struct_futhark_f16_2d,
+    weights_s: ?*struct_futhark_f16_2d,
+    weights_t: ?*struct_futhark_f16_2d,
+    velocity_s: ?*struct_futhark_f16_2d,
+    velocity_t: ?*struct_futhark_f16_2d,
+    learning_rate: u16,
+    momentum: u16,
+) c_int;
+
+
+========================================
+FILE: src/hw/accel/futhark_kernels.c
+========================================
+
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <math.h>
+#include <stdio.h>
+#include <limits.h>
+
+typedef uint16_t f16;
+
+static inline f16 f32_to_f16(float val) {
+    uint32_t x;
+    memcpy(&x, &val, sizeof(uint32_t));
+
+    uint32_t sign = (x >> 16) & 0x8000u;
+    uint32_t exp = (x >> 23) & 0xFFu;
+    uint32_t mant = x & 0x7FFFFFu;
+
+    if (exp == 0xFFu) {
+        if (mant != 0) {
+            uint16_t payload = (uint16_t)(mant >> 13);
+            if ((payload & 0x03FFu) == 0) payload = 1;
+            return (f16)(sign | 0x7C00u | (payload & 0x03FFu) | 0x0200u);
+        } else {
+            return (f16)(sign | 0x7C00u);
+        }
+    }
+
+    int32_t half_exp = (int32_t)exp - 127 + 15;
+
+    if (half_exp >= 31) {
+        return (f16)(sign | 0x7C00u);
+    }
+
+    if (half_exp <= 0) {
+        if (half_exp < -10) {
+            return (f16)sign;
+        }
+        mant |= 0x800000u;
+        int32_t shift = 14 - half_exp;
+        uint32_t half_mant = mant >> shift;
+        uint32_t round_mask = 1u << (shift - 1);
+        uint32_t round_bit = (mant & round_mask) != 0u;
+        uint32_t remainder = mant & (round_mask - 1u);
+        if (round_bit && (remainder != 0u || (half_mant & 1u))) {
+            half_mant++;
+        }
+        return (f16)(sign | (uint16_t)half_mant);
+    }
+
+    uint32_t half_mant = mant >> 13;
+    uint32_t round_bit = (mant >> 12) & 1u;
+    uint32_t remainder = mant & 0xFFFu;
+    if (round_bit && (remainder != 0u || (half_mant & 1u))) {
+        half_mant++;
+        if (half_mant == 0x400u) {
+            half_mant = 0;
+            half_exp++;
+            if (half_exp >= 31) {
+                return (f16)(sign | 0x7C00u);
+            }
+        }
+    }
+
+    return (f16)(sign | ((uint16_t)half_exp << 10) | (uint16_t)(half_mant & 0x3FFu));
+}
+
+static inline float f16_to_f32(f16 val) {
+    uint32_t h = (uint32_t)val;
+    uint32_t sign = (h & 0x8000u) << 16;
+    uint32_t exp = (h >> 10) & 0x1Fu;
+    uint32_t mant = h & 0x3FFu;
+
+    uint32_t x;
+
+    if (exp == 0) {
+        if (mant == 0) {
+            x = sign;
+        } else {
+            int32_t e = -14;
+            while ((mant & 0x400u) == 0u) {
+                mant <<= 1;
+                e--;
+            }
+            mant &= 0x3FFu;
+            uint32_t fexp = (uint32_t)(e + 127);
+            uint32_t fmant = mant << 13;
+            x = sign | (fexp << 23) | fmant;
+        }
+    } else if (exp == 31) {
+        if (mant == 0) {
+            x = sign | 0x7F800000u;
+        } else {
+            uint32_t payload = mant << 13;
+            payload |= 0x400000u;
+            x = sign | 0x7F800000u | payload;
+        }
+    } else {
+        uint32_t fexp = (exp - 15 + 127) & 0xFFu;
+        uint32_t fmant = mant << 13;
+        x = sign | (fexp << 23) | fmant;
+    }
+
+    float result;
+    memcpy(&result, &x, sizeof(float));
+    return result;
+}
+
+static void f32_array_to_f16(const float *src, f16 *dst, int64_t count) {
+    for (int64_t i = 0; i < count; i++) {
+        dst[i] = f32_to_f16(src[i]);
+    }
+}
+
+static void f16_array_to_f32(const f16 *src, float *dst, int64_t count) {
+    for (int64_t i = 0; i < count; i++) {
+        dst[i] = f16_to_f32(src[i]);
+    }
+}
+
+struct futhark_context_config {
+    int device;
+    int platform;
+    size_t default_group_size;
+    size_t default_num_groups;
+    size_t default_tile_size;
+    int profiling;
+    int owns_config;
+};
+
+struct futhark_context {
+    struct futhark_context_config cfg_copy;
+    void *opencl_ctx;
+    char *error;
+};
+
+struct futhark_f16_1d {
+    f16 *data;
+    int64_t shape[1];
+};
+
+struct futhark_f16_2d {
+    f16 *data;
+    int64_t shape[2];
+};
+
+struct futhark_f16_3d {
+    f16 *data;
+    int64_t shape[3];
+};
+
+struct futhark_f32_1d {
+    float *data;
+    int64_t shape[1];
+};
+
+struct futhark_f32_2d {
+    float *data;
+    int64_t shape[2];
+};
+
+struct futhark_f32_3d {
+    float *data;
+    int64_t shape[3];
+};
+
+struct futhark_u64_1d {
+    uint64_t *data;
+    int64_t shape[1];
+};
+
+struct futhark_i64_1d {
+    int64_t *data;
+    int64_t shape[1];
+};
+
+struct futhark_context_config *futhark_context_config_new(void) {
+    struct futhark_context_config *cfg = (struct futhark_context_config*)malloc(sizeof(struct futhark_context_config));
+    if (cfg) {
+        cfg->device = 0;
+        cfg->platform = 0;
+        cfg->default_group_size = 256;
+        cfg->default_num_groups = 128;
+        cfg->default_tile_size = 16;
+        cfg->profiling = 0;
+        cfg->owns_config = 1;
+    }
+    return cfg;
+}
+
+void futhark_context_config_free(struct futhark_context_config *cfg) {
+    if (!cfg) return;
+    if (cfg->owns_config) {
+        free(cfg);
+    }
+}
+
+void futhark_context_config_set_device(struct futhark_context_config *cfg, int device) {
+    if (cfg) cfg->device = device;
+}
+
+void futhark_context_config_set_platform(struct futhark_context_config *cfg, int platform) {
+    if (cfg) cfg->platform = platform;
+}
+
+void futhark_context_config_set_default_group_size(struct futhark_context_config *cfg, int size) {
+    if (cfg && size > 0) cfg->default_group_size = (size_t)size;
+}
+
+void futhark_context_config_set_default_num_groups(struct futhark_context_config *cfg, int num) {
+    if (cfg && num > 0) cfg->default_num_groups = (size_t)num;
+}
+
+void futhark_context_config_set_default_tile_size(struct futhark_context_config *cfg, int size) {
+    if (cfg && size > 0) cfg->default_tile_size = (size_t)size;
+}
+
+struct futhark_context *futhark_context_new(struct futhark_context_config *cfg) {
+    if (!cfg) return NULL;
+    struct futhark_context *ctx = (struct futhark_context*)malloc(sizeof(struct futhark_context));
+    if (ctx) {
+        memcpy(&ctx->cfg_copy, cfg, sizeof(struct futhark_context_config));
+        ctx->opencl_ctx = NULL;
+        ctx->error = NULL;
+    }
+    return ctx;
+}
+
+void futhark_context_free(struct futhark_context *ctx) {
+    if (ctx) {
+        free(ctx->error);
+        free(ctx);
+    }
+}
+
+int futhark_context_sync(struct futhark_context *ctx) {
+    (void)ctx;
+    return 0;
+}
+
+char *futhark_context_get_error(struct futhark_context *ctx) {
+    return ctx ? ctx->error : NULL;
+}
+
+static int check_size_overflow_2(int64_t a, int64_t b) {
+    if (a < 0 || b < 0) return 1;
+    if (a == 0 || b == 0) return 0;
+    if (a > INT64_MAX / b) return 1;
+    return 0;
+}
+
+static int check_size_overflow_3(int64_t a, int64_t b, int64_t c) {
+    if (a < 0 || b < 0 || c < 0) return 1;
+    if (a == 0 || b == 0 || c == 0) return 0;
+    if (check_size_overflow_2(a, b)) return 1;
+    int64_t ab = a * b;
+    if (check_size_overflow_2(ab, c)) return 1;
+    return 0;
+}
+
+static int size_for_elems_i64(int64_t elems, size_t elem_size, size_t *out_bytes) {
+    if (elems < 0) return 1;
+    if (elems == 0) {
+        *out_bytes = 0;
+        return 0;
+    }
+    if ((uint64_t)elems > (uint64_t)(SIZE_MAX / elem_size)) return 1;
+    *out_bytes = (size_t)elems * elem_size;
+    return 0;
+}
+
+struct futhark_f16_1d *futhark_new_f16_1d(struct futhark_context *ctx, const f16 *data, int64_t dim0) {
+    (void)ctx;
+    if (dim0 < 0) return NULL;
+    struct futhark_f16_1d *arr = (struct futhark_f16_1d*)malloc(sizeof(struct futhark_f16_1d));
+    if (!arr) return NULL;
+    arr->shape[0] = dim0;
+    if (dim0 == 0) {
+        arr->data = NULL;
+        return arr;
+    }
+    size_t bytes;
+    if (size_for_elems_i64(dim0, sizeof(f16), &bytes)) {
+        free(arr);
+        return NULL;
+    }
+    arr->data = (f16*)malloc(bytes);
+    if (!arr->data) {
+        free(arr);
+        return NULL;
+    }
+    if (data) {
+        memcpy(arr->data, data, bytes);
+    } else {
+        memset(arr->data, 0, bytes);
+    }
+    return arr;
+}
+
+struct futhark_f16_2d *futhark_new_f16_2d(struct futhark_context *ctx, const f16 *data, int64_t dim0, int64_t dim1) {
+    (void)ctx;
+    if (dim0 < 0 || dim1 < 0) return NULL;
+    if (check_size_overflow_2(dim0, dim1)) return NULL;
+    struct futhark_f16_2d *arr = (struct futhark_f16_2d*)malloc(sizeof(struct futhark_f16_2d));
+    if (!arr) return NULL;
+    arr->shape[0] = dim0;
+    arr->shape[1] = dim1;
+    int64_t total = dim0 * dim1;
+    if (total == 0) {
+        arr->data = NULL;
+        return arr;
+    }
+    size_t bytes;
+    if (size_for_elems_i64(total, sizeof(f16), &bytes)) {
+        free(arr);
+        return NULL;
+    }
+    arr->data = (f16*)malloc(bytes);
+    if (!arr->data) {
+        free(arr);
+        return NULL;
+    }
+    if (data) {
+        memcpy(arr->data, data, bytes);
+    } else {
+        memset(arr->data, 0, bytes);
+    }
+    return arr;
+}
+
+struct futhark_f16_3d *futhark_new_f16_3d(struct futhark_context *ctx, const f16 *data, int64_t dim0, int64_t dim1, int64_t dim2) {
+    (void)ctx;
+    if (dim0 < 0 || dim1 < 0 || dim2 < 0) return NULL;
+    if (check_size_overflow_3(dim0, dim1, dim2)) return NULL;
+    struct futhark_f16_3d *arr = (struct futhark_f16_3d*)malloc(sizeof(struct futhark_f16_3d));
+    if (!arr) return NULL;
+    arr->shape[0] = dim0;
+    arr->shape[1] = dim1;
+    arr->shape[2] = dim2;
+    int64_t total = dim0 * dim1 * dim2;
+    if (total == 0) {
+        arr->data = NULL;
+        return arr;
+    }
+    size_t bytes;
+    if (size_for_elems_i64(total, sizeof(f16), &bytes)) {
+        free(arr);
+        return NULL;
+    }
+    arr->data = (f16*)malloc(bytes);
+    if (!arr->data) {
+        free(arr);
+        return NULL;
+    }
+    if (data) {
+        memcpy(arr->data, data, bytes);
+    } else {
+        memset(arr->data, 0, bytes);
+    }
+    return arr;
+}
+
+struct futhark_f16_2d *futhark_new_f16_2d_from_f32(struct futhark_context *ctx, const float *data, int64_t dim0, int64_t dim1) {
+    (void)ctx;
+    if (dim0 < 0 || dim1 < 0) return NULL;
+    if (check_size_overflow_2(dim0, dim1)) return NULL;
+    struct futhark_f16_2d *arr = (struct futhark_f16_2d*)malloc(sizeof(struct futhark_f16_2d));
+    if (!arr) return NULL;
+    arr->shape[0] = dim0;
+    arr->shape[1] = dim1;
+    int64_t count = dim0 * dim1;
+    if (count == 0) {
+        arr->data = NULL;
+        return arr;
+    }
+    size_t bytes;
+    if (size_for_elems_i64(count, sizeof(f16), &bytes)) {
+        free(arr);
+        return NULL;
+    }
+    arr->data = (f16*)malloc(bytes);
+    if (!arr->data) {
+        free(arr);
+        return NULL;
+    }
+    if (data) {
+        f32_array_to_f16(data, arr->data, count);
+    } else {
+        memset(arr->data, 0, bytes);
+    }
+    return arr;
+}
+
+struct futhark_f16_3d *futhark_new_f16_3d_from_f32(struct futhark_context *ctx, const float *data, int64_t dim0, int64_t dim1, int64_t dim2) {
+    (void)ctx;
+    if (dim0 < 0 || dim1 < 0 || dim2 < 0) return NULL;
+    if (check_size_overflow_3(dim0, dim1, dim2)) return NULL;
+    struct futhark_f16_3d *arr = (struct futhark_f16_3d*)malloc(sizeof(struct futhark_f16_3d));
+    if (!arr) return NULL;
+    arr->shape[0] = dim0;
+    arr->shape[1] = dim1;
+    arr->shape[2] = dim2;
+    int64_t count = dim0 * dim1 * dim2;
+    if (count == 0) {
+        arr->data = NULL;
+        return arr;
+    }
+    size_t bytes;
+    if (size_for_elems_i64(count, sizeof(f16), &bytes)) {
+        free(arr);
+        return NULL;
+    }
+    arr->data = (f16*)malloc(bytes);
+    if (!arr->data) {
+        free(arr);
+        return NULL;
+    }
+    if (data) {
+        f32_array_to_f16(data, arr->data, count);
+    } else {
+        memset(arr->data, 0, bytes);
+    }
+    return arr;
+}
+
+int futhark_free_f16_1d(struct futhark_context *ctx, struct futhark_f16_1d *arr) {
+    (void)ctx;
+    if (arr) {
+        free(arr->data);
+        free(arr);
+    }
+    return 0;
+}
+
+int futhark_free_f16_2d(struct futhark_context *ctx, struct futhark_f16_2d *arr) {
+    (void)ctx;
+    if (arr) {
+        free(arr->data);
+        free(arr);
+    }
+    return 0;
+}
+
+int futhark_free_f16_3d(struct futhark_context *ctx, struct futhark_f16_3d *arr) {
+    (void)ctx;
+    if (arr) {
+        free(arr->data);
+        free(arr);
+    }
+    return 0;
+}
+
+int futhark_values_f16_1d(struct futhark_context *ctx, struct futhark_f16_1d *arr, f16 *data) {
+    (void)ctx;
+    if (!arr || !data) return 1;
+    if (arr->shape[0] < 0) return 1;
+    if (arr->shape[0] == 0) return 0;
+    if (!arr->data) return 1;
+    size_t bytes;
+    if (size_for_elems_i64(arr->shape[0], sizeof(f16), &bytes)) return 1;
+    memcpy(data, arr->data, bytes);
+    return 0;
+}
+
+int futhark_values_f16_2d(struct futhark_context *ctx, struct futhark_f16_2d *arr, f16 *data) {
+    (void)ctx;
+    if (!arr || !data) return 1;
+    if (arr->shape[0] < 0 || arr->shape[1] < 0) return 1;
+    if (check_size_overflow_2(arr->shape[0], arr->shape[1])) return 1;
+    int64_t total = arr->shape[0] * arr->shape[1];
+    if (total == 0) return 0;
+    if (!arr->data) return 1;
+    size_t bytes;
+    if (size_for_elems_i64(total, sizeof(f16), &bytes)) return 1;
+    memcpy(data, arr->data, bytes);
+    return 0;
+}
+
+int futhark_values_f16_3d(struct futhark_context *ctx, struct futhark_f16_3d *arr, f16 *data) {
+    (void)ctx;
+    if (!arr || !data) return 1;
+    if (arr->shape[0] < 0 || arr->shape[1] < 0 || arr->shape[2] < 0) return 1;
+    if (check_size_overflow_3(arr->shape[0], arr->shape[1], arr->shape[2])) return 1;
+    int64_t total = arr->shape[0] * arr->shape[1] * arr->shape[2];
+    if (total == 0) return 0;
+    if (!arr->data) return 1;
+    size_t bytes;
+    if (size_for_elems_i64(total, sizeof(f16), &bytes)) return 1;
+    memcpy(data, arr->data, bytes);
+    return 0;
+}
+
+int futhark_values_f16_2d_to_f32(struct futhark_context *ctx, struct futhark_f16_2d *arr, float *data) {
+    (void)ctx;
+    if (!arr || !data) return 1;
+    if (arr->shape[0] < 0 || arr->shape[1] < 0) return 1;
+    if (check_size_overflow_2(arr->shape[0], arr->shape[1])) return 1;
+    int64_t count = arr->shape[0] * arr->shape[1];
+    if (count == 0) return 0;
+    if (!arr->data) return 1;
+    f16_array_to_f32(arr->data, data, count);
+    return 0;
+}
+
+int futhark_values_f16_3d_to_f32(struct futhark_context *ctx, struct futhark_f16_3d *arr, float *data) {
+    (void)ctx;
+    if (!arr || !data) return 1;
+    if (arr->shape[0] < 0 || arr->shape[1] < 0 || arr->shape[2] < 0) return 1;
+    if (check_size_overflow_3(arr->shape[0], arr->shape[1], arr->shape[2])) return 1;
+    int64_t count = arr->shape[0] * arr->shape[1] * arr->shape[2];
+    if (count == 0) return 0;
+    if (!arr->data) return 1;
+    f16_array_to_f32(arr->data, data, count);
+    return 0;
+}
+
+void *futhark_values_raw_f16_2d(struct futhark_context *ctx, struct futhark_f16_2d *arr) {
+    (void)ctx;
+    if (arr) {
+        return (void*)arr->data;
+    }
+    return NULL;
+}
+
+int futhark_shape_f16_2d(struct futhark_context *ctx, struct futhark_f16_2d *arr, int64_t *dims) {
+    (void)ctx;
+    if (!arr || !dims) return 1;
+    dims[0] = arr->shape[0];
+    dims[1] = arr->shape[1];
+    return 0;
+}
+
+struct futhark_f32_1d *futhark_new_f32_1d(struct futhark_context *ctx, const float *data, int64_t dim0) {
+    (void)ctx;
+    if (dim0 < 0) return NULL;
+    struct futhark_f32_1d *arr = (struct futhark_f32_1d*)malloc(sizeof(struct futhark_f32_1d));
+    if (!arr) return NULL;
+    arr->shape[0] = dim0;
+    if (dim0 == 0) {
+        arr->data = NULL;
+        return arr;
+    }
+    size_t bytes;
+    if (size_for_elems_i64(dim0, sizeof(float), &bytes)) {
+        free(arr);
+        return NULL;
+    }
+    arr->data = (float*)malloc(bytes);
+    if (!arr->data) {
+        free(arr);
+        return NULL;
+    }
+    if (data) {
+        memcpy(arr->data, data, bytes);
+    } else {
+        memset(arr->data, 0, bytes);
+    }
+    return arr;
+}
+
+struct futhark_f32_2d *futhark_new_f32_2d(struct futhark_context *ctx, const float *data, int64_t dim0, int64_t dim1) {
+    (void)ctx;
+    if (dim0 < 0 || dim1 < 0) return NULL;
+    if (check_size_overflow_2(dim0, dim1)) return NULL;
+    struct futhark_f32_2d *arr = (struct futhark_f32_2d*)malloc(sizeof(struct futhark_f32_2d));
+    if (!arr) return NULL;
+    arr->shape[0] = dim0;
+    arr->shape[1] = dim1;
+    int64_t total = dim0 * dim1;
+    if (total == 0) {
+        arr->data = NULL;
+        return arr;
+    }
+    size_t bytes;
+    if (size_for_elems_i64(total, sizeof(float), &bytes)) {
+        free(arr);
+        return NULL;
+    }
+    arr->data = (float*)malloc(bytes);
+    if (!arr->data) {
+        free(arr);
+        return NULL;
+    }
+    if (data) {
+        memcpy(arr->data, data, bytes);
+    } else {
+        memset(arr->data, 0, bytes);
+    }
+    return arr;
+}
+
+struct futhark_f32_3d *futhark_new_f32_3d(struct futhark_context *ctx, const float *data, int64_t dim0, int64_t dim1, int64_t dim2) {
+    (void)ctx;
+    if (dim0 < 0 || dim1 < 0 || dim2 < 0) return NULL;
+    if (check_size_overflow_3(dim0, dim1, dim2)) return NULL;
+    struct futhark_f32_3d *arr = (struct futhark_f32_3d*)malloc(sizeof(struct futhark_f32_3d));
+    if (!arr) return NULL;
+    arr->shape[0] = dim0;
+    arr->shape[1] = dim1;
+    arr->shape[2] = dim2;
+    int64_t total = dim0 * dim1 * dim2;
+    if (total == 0) {
+        arr->data = NULL;
+        return arr;
+    }
+    size_t bytes;
+    if (size_for_elems_i64(total, sizeof(float), &bytes)) {
+        free(arr);
+        return NULL;
+    }
+    arr->data = (float*)malloc(bytes);
+    if (!arr->data) {
+        free(arr);
+        return NULL;
+    }
+    if (data) {
+        memcpy(arr->data, data, bytes);
+    } else {
+        memset(arr->data, 0, bytes);
+    }
+    return arr;
+}
+
+struct futhark_u64_1d *futhark_new_u64_1d(struct futhark_context *ctx, const uint64_t *data, int64_t dim0) {
+    (void)ctx;
+    if (dim0 < 0) return NULL;
+    struct futhark_u64_1d *arr = (struct futhark_u64_1d*)malloc(sizeof(struct futhark_u64_1d));
+    if (!arr) return NULL;
+    arr->shape[0] = dim0;
+    if (dim0 == 0) {
+        arr->data = NULL;
+        return arr;
+    }
+    size_t bytes;
+    if (size_for_elems_i64(dim0, sizeof(uint64_t), &bytes)) {
+        free(arr);
+        return NULL;
+    }
+    arr->data = (uint64_t*)malloc(bytes);
+    if (!arr->data) {
+        free(arr);
+        return NULL;
+    }
+    if (data) {
+        memcpy(arr->data, data, bytes);
+    } else {
+        memset(arr->data, 0, bytes);
+    }
+    return arr;
+}
+
+struct futhark_i64_1d *futhark_new_i64_1d(struct futhark_context *ctx, const int64_t *data, int64_t dim0) {
+    (void)ctx;
+    if (dim0 < 0) return NULL;
+    struct futhark_i64_1d *arr = (struct futhark_i64_1d*)malloc(sizeof(struct futhark_i64_1d));
+    if (!arr) return NULL;
+    arr->shape[0] = dim0;
+    if (dim0 == 0) {
+        arr->data = NULL;
+        return arr;
+    }
+    size_t bytes;
+    if (size_for_elems_i64(dim0, sizeof(int64_t), &bytes)) {
+        free(arr);
+        return NULL;
+    }
+    arr->data = (int64_t*)malloc(bytes);
+    if (!arr->data) {
+        free(arr);
+        return NULL;
+    }
+    if (data) {
+        memcpy(arr->data, data, bytes);
+    } else {
+        memset(arr->data, 0, bytes);
+    }
+    return arr;
+}
+
+void futhark_free_f32_1d(struct futhark_context *ctx, struct futhark_f32_1d *arr) {
+    (void)ctx;
+    if (arr) {
+        free(arr->data);
+        free(arr);
+    }
+}
+
+void futhark_free_f32_2d(struct futhark_context *ctx, struct futhark_f32_2d *arr) {
+    (void)ctx;
+    if (arr) {
+        free(arr->data);
+        free(arr);
+    }
+}
+
+void futhark_free_f32_3d(struct futhark_context *ctx, struct futhark_f32_3d *arr) {
+    (void)ctx;
+    if (arr) {
+        free(arr->data);
+        free(arr);
+    }
+}
+
+void futhark_free_u64_1d(struct futhark_context *ctx, struct futhark_u64_1d *arr) {
+    (void)ctx;
+    if (arr) {
+        free(arr->data);
+        free(arr);
+    }
+}
+
+void futhark_free_i64_1d(struct futhark_context *ctx, struct futhark_i64_1d *arr) {
+    (void)ctx;
+    if (arr) {
+        free(arr->data);
+        free(arr);
+    }
+}
+
+int futhark_values_f32_1d(struct futhark_context *ctx, struct futhark_f32_1d *arr, float *data) {
+    (void)ctx;
+    if (!arr || !data) return 1;
+    if (arr->shape[0] < 0) return 1;
+    if (arr->shape[0] == 0) return 0;
+    if (!arr->data) return 1;
+    size_t bytes;
+    if (size_for_elems_i64(arr->shape[0], sizeof(float), &bytes)) return 1;
+    memcpy(data, arr->data, bytes);
+    return 0;
+}
+
+int futhark_values_f32_2d(struct futhark_context *ctx, struct futhark_f32_2d *arr, float *data) {
+    (void)ctx;
+    if (!arr || !data) return 1;
+    if (arr->shape[0] < 0 || arr->shape[1] < 0) return 1;
+    if (check_size_overflow_2(arr->shape[0], arr->shape[1])) return 1;
+    int64_t total = arr->shape[0] * arr->shape[1];
+    if (total == 0) return 0;
+    if (!arr->data) return 1;
+    size_t bytes;
+    if (size_for_elems_i64(total, sizeof(float), &bytes)) return 1;
+    memcpy(data, arr->data, bytes);
+    return 0;
+}
+
+int futhark_values_f32_3d(struct futhark_context *ctx, struct futhark_f32_3d *arr, float *data) {
+    (void)ctx;
+    if (!arr || !data) return 1;
+    if (arr->shape[0] < 0 || arr->shape[1] < 0 || arr->shape[2] < 0) return 1;
+    if (check_size_overflow_3(arr->shape[0], arr->shape[1], arr->shape[2])) return 1;
+    int64_t total = arr->shape[0] * arr->shape[1] * arr->shape[2];
+    if (total == 0) return 0;
+    if (!arr->data) return 1;
+    size_t bytes;
+    if (size_for_elems_i64(total, sizeof(float), &bytes)) return 1;
+    memcpy(data, arr->data, bytes);
+    return 0;
+}
+
+int futhark_values_u64_1d(struct futhark_context *ctx, struct futhark_u64_1d *arr, uint64_t *data) {
+    (void)ctx;
+    if (!arr || !data) return 1;
+    if (arr->shape[0] < 0) return 1;
+    if (arr->shape[0] == 0) return 0;
+    if (!arr->data) return 1;
+    size_t bytes;
+    if (size_for_elems_i64(arr->shape[0], sizeof(uint64_t), &bytes)) return 1;
+    memcpy(data, arr->data, bytes);
+    return 0;
+}
+
+int futhark_values_i64_1d(struct futhark_context *ctx, struct futhark_i64_1d *arr, int64_t *data) {
+    (void)ctx;
+    if (!arr || !data) return 1;
+    if (arr->shape[0] < 0) return 1;
+    if (arr->shape[0] == 0) return 0;
+    if (!arr->data) return 1;
+    size_t bytes;
+    if (size_for_elems_i64(arr->shape[0], sizeof(int64_t), &bytes)) return 1;
+    memcpy(data, arr->data, bytes);
+    return 0;
+}
+
+int futhark_entry_matmul(struct futhark_context *ctx, struct futhark_f32_2d **out, const struct futhark_f32_2d *a, const struct futhark_f32_2d *b) {
+    (void)ctx;
+    if (!a || !b || !out) return 1;
+    if (a->shape[0] < 0 || a->shape[1] < 0 || b->shape[0] < 0 || b->shape[1] < 0) return 1;
+    if (!a->data || !b->data) {
+        if (a->shape[0] == 0 || a->shape[1] == 0 || b->shape[0] == 0 || b->shape[1] == 0) {
+        } else {
+            return 1;
+        }
+    }
+
+    int64_t m = a->shape[0];
+    int64_t k = a->shape[1];
+    int64_t n = b->shape[1];
+
+    if (k != b->shape[0]) return 1;
+    if (check_size_overflow_2(m, n)) return 1;
+
+    *out = (struct futhark_f32_2d*)malloc(sizeof(struct futhark_f32_2d));
+    if (!*out) return 1;
+
+    (*out)->shape[0] = m;
+    (*out)->shape[1] = n;
+
+    int64_t total = m * n;
+    if (total == 0) {
+        (*out)->data = NULL;
+        return 0;
+    }
+
+    size_t bytes;
+    if (size_for_elems_i64(total, sizeof(float), &bytes)) {
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+
+    (*out)->data = (float*)calloc((size_t)total, sizeof(float));
+    if (!(*out)->data) {
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+
+    for (int64_t i = 0; i < m; i++) {
+        for (int64_t kk = 0; kk < k; kk++) {
+            float a_ik = a->data[i * k + kk];
+            for (int64_t j = 0; j < n; j++) {
+                (*out)->data[i * n + j] += a_ik * b->data[kk * n + j];
+            }
+        }
+    }
+
+    (void)bytes;
+    return 0;
+}
+
+int futhark_entry_batch_matmul(struct futhark_context *ctx, struct futhark_f32_3d **out, const struct futhark_f32_3d *a, const struct futhark_f32_3d *c) {
+    (void)ctx;
+    if (!a || !c || !out) return 1;
+    if (a->shape[0] < 0 || a->shape[1] < 0 || a->shape[2] < 0 || c->shape[0] < 0 || c->shape[1] < 0 || c->shape[2] < 0) return 1;
+    if (!a->data || !c->data) {
+        if (a->shape[0] == 0 || a->shape[1] == 0 || a->shape[2] == 0 || c->shape[0] == 0 || c->shape[1] == 0 || c->shape[2] == 0) {
+        } else {
+            return 1;
+        }
+    }
+
+    int64_t batch = a->shape[0];
+    int64_t m = a->shape[1];
+    int64_t k = a->shape[2];
+    int64_t n = c->shape[2];
+
+    if (batch != c->shape[0] || k != c->shape[1]) return 1;
+    if (check_size_overflow_3(batch, m, n)) return 1;
+
+    *out = (struct futhark_f32_3d*)malloc(sizeof(struct futhark_f32_3d));
+    if (!*out) return 1;
+
+    (*out)->shape[0] = batch;
+    (*out)->shape[1] = m;
+    (*out)->shape[2] = n;
+
+    int64_t total = batch * m * n;
+    if (total == 0) {
+        (*out)->data = NULL;
+        return 0;
+    }
+
+    size_t bytes;
+    if (size_for_elems_i64(total, sizeof(float), &bytes)) {
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+
+    (*out)->data = (float*)calloc((size_t)total, sizeof(float));
+    if (!(*out)->data) {
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+
+    for (int64_t bb = 0; bb < batch; bb++) {
+        for (int64_t i = 0; i < m; i++) {
+            for (int64_t kk = 0; kk < k; kk++) {
+                float a_val = a->data[bb * m * k + i * k + kk];
+                for (int64_t j = 0; j < n; j++) {
+                    (*out)->data[bb * m * n + i * n + j] += a_val * c->data[bb * k * n + kk * n + j];
+                }
+            }
+        }
+    }
+
+    (void)bytes;
+    return 0;
+}
+
+int futhark_entry_dot(struct futhark_context *ctx, float *out, const struct futhark_f32_1d *a, const struct futhark_f32_1d *b) {
+    (void)ctx;
+    if (!a || !b || !out) return 1;
+    if (a->shape[0] < 0 || b->shape[0] < 0) return 1;
+    if (a->shape[0] != b->shape[0]) return 1;
+    if (a->shape[0] == 0) {
+        *out = 0.0f;
+        return 0;
+    }
+    if (!a->data || !b->data) return 1;
+
+    float sum = 0.0f;
+    for (int64_t i = 0; i < a->shape[0]; i++) {
+        sum += a->data[i] * b->data[i];
+    }
+    *out = sum;
+
+    return 0;
+}
+
+int futhark_entry_apply_softmax(struct futhark_context *ctx, struct futhark_f32_1d **out, const struct futhark_f32_1d *x) {
+    (void)ctx;
+    if (!x || !out) return 1;
+    if (x->shape[0] < 0) return 1;
+
+    int64_t n = x->shape[0];
+    if (n == 0) {
+        *out = (struct futhark_f32_1d*)malloc(sizeof(struct futhark_f32_1d));
+        if (!*out) return 1;
+        (*out)->shape[0] = 0;
+        (*out)->data = NULL;
+        return 0;
+    }
+    if (!x->data) return 1;
+
+    *out = (struct futhark_f32_1d*)malloc(sizeof(struct futhark_f32_1d));
+    if (!*out) return 1;
+
+    (*out)->shape[0] = n;
+    size_t bytes;
+    if (size_for_elems_i64(n, sizeof(float), &bytes)) {
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+    (*out)->data = (float*)malloc(bytes);
+    if (!(*out)->data) {
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+
+    float max_val = -INFINITY;
+    int valid = 0;
+    for (int64_t i = 0; i < n; i++) {
+        float xi = x->data[i];
+        if (isfinite(xi)) {
+            if (!valid || xi > max_val) max_val = xi;
+            valid = 1;
+        }
+    }
+
+    if (!valid) {
+        float uniform = 1.0f / (float)n;
+        for (int64_t i = 0; i < n; i++) (*out)->data[i] = uniform;
+        return 0;
+    }
+
+    float sum = 0.0f;
+    for (int64_t i = 0; i < n; i++) {
+        float xi = x->data[i];
+        float ev;
+        if (!isfinite(xi)) {
+            ev = 0.0f;
+        } else {
+            float t = xi - max_val;
+            ev = expf(t);
+            if (!isfinite(ev)) ev = 0.0f;
+        }
+        (*out)->data[i] = ev;
+        sum += ev;
+    }
+
+    if (!(sum > 0.0f) || !isfinite(sum)) {
+        float uniform = 1.0f / (float)n;
+        for (int64_t i = 0; i < n; i++) (*out)->data[i] = uniform;
+        return 0;
+    }
+
+    float inv = 1.0f / sum;
+    for (int64_t i = 0; i < n; i++) {
+        (*out)->data[i] *= inv;
+    }
+
+    return 0;
+}
+
+int futhark_entry_apply_layer_norm(struct futhark_context *ctx, struct futhark_f32_1d **out, const struct futhark_f32_1d *x, const struct futhark_f32_1d *gamma, const struct futhark_f32_1d *beta, float eps) {
+    (void)ctx;
+    if (!x || !gamma || !beta || !out) return 1;
+    if (x->shape[0] < 0 || gamma->shape[0] < 0 || beta->shape[0] < 0) return 1;
+    if (!(eps > 0.0f)) eps = 1e-5f;
+
+    int64_t n = x->shape[0];
+    if (gamma->shape[0] != n || beta->shape[0] != n) return 1;
+
+    if (n == 0) {
+        *out = (struct futhark_f32_1d*)malloc(sizeof(struct futhark_f32_1d));
+        if (!*out) return 1;
+        (*out)->shape[0] = 0;
+        (*out)->data = NULL;
+        return 0;
+    }
+    if (!x->data || !gamma->data || !beta->data) return 1;
+
+    *out = (struct futhark_f32_1d*)malloc(sizeof(struct futhark_f32_1d));
+    if (!*out) return 1;
+
+    (*out)->shape[0] = n;
+    size_t bytes;
+    if (size_for_elems_i64(n, sizeof(float), &bytes)) {
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+    (*out)->data = (float*)malloc(bytes);
+    if (!(*out)->data) {
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+
+    float mean = 0.0f;
+    for (int64_t i = 0; i < n; i++) {
+        mean += x->data[i];
+    }
+    mean /= (float)n;
+
+    float variance = 0.0f;
+    for (int64_t i = 0; i < n; i++) {
+        float diff = x->data[i] - mean;
+        variance += diff * diff;
+    }
+    variance /= (float)n;
+
+    float denom = sqrtf(variance + eps);
+    float inv = (denom > 0.0f && isfinite(denom)) ? (1.0f / denom) : 0.0f;
+
+    for (int64_t i = 0; i < n; i++) {
+        (*out)->data[i] = gamma->data[i] * ((x->data[i] - mean) * inv) + beta->data[i];
+    }
+
+    return 0;
+}
+
+int futhark_entry_apply_relu(struct futhark_context *ctx, struct futhark_f32_1d **out, const struct futhark_f32_1d *x) {
+    (void)ctx;
+    if (!x || !out) return 1;
+    if (x->shape[0] < 0) return 1;
+
+    int64_t n = x->shape[0];
+    if (n == 0) {
+        *out = (struct futhark_f32_1d*)malloc(sizeof(struct futhark_f32_1d));
+        if (!*out) return 1;
+        (*out)->shape[0] = 0;
+        (*out)->data = NULL;
+        return 0;
+    }
+    if (!x->data) return 1;
+
+    *out = (struct futhark_f32_1d*)malloc(sizeof(struct futhark_f32_1d));
+    if (!*out) return 1;
+
+    (*out)->shape[0] = n;
+    size_t bytes;
+    if (size_for_elems_i64(n, sizeof(float), &bytes)) {
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+    (*out)->data = (float*)malloc(bytes);
+    if (!(*out)->data) {
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+
+    for (int64_t i = 0; i < n; i++) {
+        float xi = x->data[i];
+        (*out)->data[i] = xi > 0.0f ? xi : 0.0f;
+    }
+
+    return 0;
+}
+
+int futhark_entry_apply_gelu(struct futhark_context *ctx, struct futhark_f32_1d **out, const struct futhark_f32_1d *x) {
+    (void)ctx;
+    if (!x || !out) return 1;
+    if (x->shape[0] < 0) return 1;
+
+    int64_t n = x->shape[0];
+    const float sqrt_2_over_pi = 0.7978845608f;
+
+    if (n == 0) {
+        *out = (struct futhark_f32_1d*)malloc(sizeof(struct futhark_f32_1d));
+        if (!*out) return 1;
+        (*out)->shape[0] = 0;
+        (*out)->data = NULL;
+        return 0;
+    }
+    if (!x->data) return 1;
+
+    *out = (struct futhark_f32_1d*)malloc(sizeof(struct futhark_f32_1d));
+    if (!*out) return 1;
+
+    (*out)->shape[0] = n;
+    size_t bytes;
+    if (size_for_elems_i64(n, sizeof(float), &bytes)) {
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+    (*out)->data = (float*)malloc(bytes);
+    if (!(*out)->data) {
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+
+    for (int64_t i = 0; i < n; i++) {
+        float xi = x->data[i];
+        float cdf = 0.5f * (1.0f + tanhf(sqrt_2_over_pi * (xi + 0.044715f * xi * xi * xi)));
+        (*out)->data[i] = xi * cdf;
+    }
+
+    return 0;
+}
+
+int futhark_entry_clip_fisher(struct futhark_context *ctx, struct futhark_f32_1d **out, const struct futhark_f32_1d *fisher, float clip_val) {
+    (void)ctx;
+    if (!fisher || !out) return 1;
+    if (fisher->shape[0] < 0) return 1;
+
+    int64_t n = fisher->shape[0];
+
+    if (n == 0) {
+        *out = (struct futhark_f32_1d*)malloc(sizeof(struct futhark_f32_1d));
+        if (!*out) return 1;
+        (*out)->shape[0] = 0;
+        (*out)->data = NULL;
+        return 0;
+    }
+    if (!fisher->data) return 1;
+
+    *out = (struct futhark_f32_1d*)malloc(sizeof(struct futhark_f32_1d));
+    if (!*out) return 1;
+
+    (*out)->shape[0] = n;
+    size_t bytes;
+    if (size_for_elems_i64(n, sizeof(float), &bytes)) {
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+    (*out)->data = (float*)malloc(bytes);
+    if (!(*out)->data) {
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+
+    for (int64_t i = 0; i < n; i++) {
+        float v = fisher->data[i];
+        (*out)->data[i] = v < clip_val ? v : clip_val;
+    }
+
+    return 0;
+}
+
+int futhark_entry_reduce_gradients(struct futhark_context *ctx, struct futhark_f32_1d **out, const struct futhark_f32_2d *gradients) {
+    (void)ctx;
+    if (!gradients || !out) return 1;
+    if (gradients->shape[0] < 0 || gradients->shape[1] < 0) return 1;
+    if (check_size_overflow_2(gradients->shape[0], gradients->shape[1])) return 1;
+
+    int64_t batch = gradients->shape[0];
+    int64_t n = gradients->shape[1];
+
+    if (n == 0) {
+        *out = (struct futhark_f32_1d*)malloc(sizeof(struct futhark_f32_1d));
+        if (!*out) return 1;
+        (*out)->shape[0] = 0;
+        (*out)->data = NULL;
+        return 0;
+    }
+    if (batch > 0 && !gradients->data) return 1;
+
+    *out = (struct futhark_f32_1d*)malloc(sizeof(struct futhark_f32_1d));
+    if (!*out) return 1;
+
+    (*out)->shape[0] = n;
+    size_t bytes;
+    if (size_for_elems_i64(n, sizeof(float), &bytes)) {
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+    (*out)->data = (float*)calloc((size_t)n, sizeof(float));
+    if (!(*out)->data) {
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+
+    for (int64_t b = 0; b < batch; b++) {
+        for (int64_t i = 0; i < n; i++) {
+            (*out)->data[i] += gradients->data[b * n + i];
+        }
+    }
+
+    (void)bytes;
+    return 0;
+}
+
+int futhark_entry_rank_segments(struct futhark_context *ctx, struct futhark_f32_1d **out, uint64_t query_hash, const struct futhark_u64_1d *segment_hashes, const struct futhark_f32_1d *base_scores) {
+    (void)ctx;
+    if (!segment_hashes || !base_scores || !out) return 1;
+    if (segment_hashes->shape[0] < 0 || base_scores->shape[0] < 0) return 1;
+
+    int64_t n = segment_hashes->shape[0];
+    if (base_scores->shape[0] != n) return 1;
+
+    if (n == 0) {
+        *out = (struct futhark_f32_1d*)malloc(sizeof(struct futhark_f32_1d));
+        if (!*out) return 1;
+        (*out)->shape[0] = 0;
+        (*out)->data = NULL;
+        return 0;
+    }
+    if (!segment_hashes->data || !base_scores->data) return 1;
+
+    *out = (struct futhark_f32_1d*)malloc(sizeof(struct futhark_f32_1d));
+    if (!*out) return 1;
+
+    (*out)->shape[0] = n;
+    size_t bytes;
+    if (size_for_elems_i64(n, sizeof(float), &bytes)) {
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+    (*out)->data = (float*)malloc(bytes);
+    if (!(*out)->data) {
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+
+    for (int64_t i = 0; i < n; i++) {
+        float match_bonus = (segment_hashes->data[i] == query_hash) ? 1.0f : 0.0f;
+        (*out)->data[i] = base_scores->data[i] + match_bonus;
+    }
+
+    return 0;
+}
+
+static int matmul_f32_nn(const float *a, const float *b, float *c, int64_t m, int64_t k, int64_t n) {
+    if (m < 0 || k < 0 || n < 0) return 1;
+    if (m == 0 || k == 0 || n == 0) return 0;
+    if (!a || !b || !c) return 1;
+    if (check_size_overflow_2(m, k)) return 1;
+    if (check_size_overflow_2(k, n)) return 1;
+    if (check_size_overflow_2(m, n)) return 1;
+
+    for (int64_t i = 0; i < m; i++) {
+        for (int64_t j = 0; j < n; j++) {
+            c[i * n + j] = 0.0f;
+        }
+    }
+
+    for (int64_t i = 0; i < m; i++) {
+        for (int64_t kk = 0; kk < k; kk++) {
+            float av = a[i * k + kk];
+            for (int64_t j = 0; j < n; j++) {
+                c[i * n + j] += av * b[kk * n + j];
+            }
+        }
+    }
+    return 0;
+}
+
+static int matmul_f32_nt(const float *a, const float *b, float *c, int64_t m, int64_t k, int64_t n) {
+    if (m < 0 || k < 0 || n < 0) return 1;
+    if (m == 0 || k == 0 || n == 0) return 0;
+    if (!a || !b || !c) return 1;
+    if (check_size_overflow_2(m, k)) return 1;
+    if (check_size_overflow_2(n, k)) return 1;
+    if (check_size_overflow_2(m, n)) return 1;
+
+    for (int64_t i = 0; i < m; i++) {
+        for (int64_t j = 0; j < n; j++) {
+            c[i * n + j] = 0.0f;
+        }
+    }
+
+    for (int64_t i = 0; i < m; i++) {
+        for (int64_t kk = 0; kk < k; kk++) {
+            float av = a[i * k + kk];
+            for (int64_t j = 0; j < n; j++) {
+                c[i * n + j] += av * b[j * k + kk];
+            }
+        }
+    }
+    return 0;
+}
+
+static int matmul_f32_tn(const float *a, const float *b, float *c, int64_t m, int64_t k, int64_t n) {
+    if (m < 0 || k < 0 || n < 0) return 1;
+    if (m == 0 || k == 0 || n == 0) return 0;
+    if (!a || !b || !c) return 1;
+    if (check_size_overflow_2(m, k)) return 1;
+    if (check_size_overflow_2(m, n)) return 1;
+    if (check_size_overflow_2(k, n)) return 1;
+
+    for (int64_t i = 0; i < k; i++) {
+        for (int64_t j = 0; j < n; j++) {
+            c[i * n + j] = 0.0f;
+        }
+    }
+
+    for (int64_t i = 0; i < m; i++) {
+        for (int64_t kk = 0; kk < k; kk++) {
+            float av = a[i * k + kk];
+            for (int64_t j = 0; j < n; j++) {
+                c[kk * n + j] += av * b[i * n + j];
+            }
+        }
+    }
+    return 0;
+}
+
+static int layer_norm_forward_row(float *y, const float *x, int64_t d, float eps, float *out_inv_std) {
+    if (d < 0) return 1;
+    if (d == 0) {
+        if (out_inv_std) *out_inv_std = 0.0f;
+        return 0;
+    }
+    float mean = 0.0f;
+    for (int64_t j = 0; j < d; j++) mean += x[j];
+    mean /= (float)d;
+
+    float var = 0.0f;
+    for (int64_t j = 0; j < d; j++) {
+        float t = x[j] - mean;
+        var += t * t;
+    }
+    var /= (float)d;
+
+    float denom = sqrtf(var + eps);
+    float inv = (denom > 0.0f && isfinite(denom)) ? (1.0f / denom) : 0.0f;
+    if (out_inv_std) *out_inv_std = inv;
+
+    for (int64_t j = 0; j < d; j++) {
+        y[j] = (x[j] - mean) * inv;
+    }
+    return 0;
+}
+
+static int layer_norm_backward_row(float *dx, const float *dy, const float *y, int64_t d, float inv_std) {
+    if (d < 0) return 1;
+    if (d == 0) return 0;
+    if (inv_std == 0.0f || !isfinite(inv_std)) {
+        for (int64_t j = 0; j < d; j++) dx[j] = 0.0f;
+        return 0;
+    }
+
+    float mean_dy = 0.0f;
+    float mean_dy_y = 0.0f;
+    for (int64_t j = 0; j < d; j++) {
+        mean_dy += dy[j];
+        mean_dy_y += dy[j] * y[j];
+    }
+    mean_dy /= (float)d;
+    mean_dy_y /= (float)d;
+
+    for (int64_t j = 0; j < d; j++) {
+        dx[j] = inv_std * (dy[j] - mean_dy - y[j] * mean_dy_y);
+    }
+    return 0;
+}
+
+static int f16_matmul(const f16 *a, const f16 *b, f16 *c, int64_t m, int64_t k, int64_t n) {
+    if (m < 0 || k < 0 || n < 0) return 1;
+    if (m == 0 || k == 0 || n == 0) return 0;
+    if (!a || !b || !c) return 1;
+    if (check_size_overflow_2(m, n)) return 1;
+    if (check_size_overflow_2(m, k)) return 1;
+    if (check_size_overflow_2(k, n)) return 1;
+
+    int64_t mn = m * n;
+    size_t bytes;
+    if (size_for_elems_i64(mn, sizeof(float), &bytes)) return 1;
+
+    float *c_f32 = (float*)calloc((size_t)mn, sizeof(float));
+    if (!c_f32) return 1;
+
+    for (int64_t i = 0; i < m; i++) {
+        for (int64_t kk = 0; kk < k; kk++) {
+            float a_val = f16_to_f32(a[i * k + kk]);
+            for (int64_t j = 0; j < n; j++) {
+                c_f32[i * n + j] += a_val * f16_to_f32(b[kk * n + j]);
+            }
+        }
+    }
+
+    for (int64_t i = 0; i < mn; i++) {
+        c[i] = f32_to_f16(c_f32[i]);
+    }
+
+    free(c_f32);
+    (void)bytes;
+    return 0;
+}
+
+static int f16_layer_norm_2d(f16 *data, int64_t rows, int64_t cols, float eps) {
+    if (rows < 0 || cols < 0) return 1;
+    if (rows == 0 || cols == 0) return 0;
+    if (!data) return 1;
+    if (!(eps > 0.0f)) eps = 1e-5f;
+
+    for (int64_t i = 0; i < rows; i++) {
+        float mean = 0.0f;
+        for (int64_t j = 0; j < cols; j++) {
+            mean += f16_to_f32(data[i * cols + j]);
+        }
+        mean /= (float)cols;
+
+        float variance = 0.0f;
+        for (int64_t j = 0; j < cols; j++) {
+            float diff = f16_to_f32(data[i * cols + j]) - mean;
+            variance += diff * diff;
+        }
+        variance /= (float)cols;
+
+        float denom = sqrtf(variance + eps);
+        float inv = (denom > 0.0f && isfinite(denom)) ? (1.0f / denom) : 0.0f;
+
+        for (int64_t j = 0; j < cols; j++) {
+            float v = f16_to_f32(data[i * cols + j]);
+            data[i * cols + j] = f32_to_f16((v - mean) * inv);
+        }
+    }
+    return 0;
+}
+
+int futhark_entry_rsf_forward(struct futhark_context *ctx,
+                               struct futhark_f16_2d **out,
+                               struct futhark_f16_2d *input,
+                               struct futhark_f16_2d *weights_s,
+                               struct futhark_f16_2d *weights_t) {
+    (void)ctx;
+    if (!input || !weights_s || !weights_t || !out) return 1;
+    if (input->shape[0] < 0 || input->shape[1] < 0) return 1;
+    if (weights_s->shape[0] < 0 || weights_s->shape[1] < 0) return 1;
+    if (weights_t->shape[0] < 0 || weights_t->shape[1] < 0) return 1;
+
+    int64_t n = input->shape[0];
+    int64_t d = input->shape[1];
+
+    if (weights_s->shape[0] != d || weights_s->shape[1] != d) return 1;
+    if (weights_t->shape[0] != d || weights_t->shape[1] != d) return 1;
+    if (check_size_overflow_2(n, d)) return 1;
+
+    *out = (struct futhark_f16_2d*)malloc(sizeof(struct futhark_f16_2d));
+    if (!*out) return 1;
+
+    (*out)->shape[0] = n;
+    (*out)->shape[1] = d;
+
+    int64_t total = n * d;
+    if (total == 0) {
+        (*out)->data = NULL;
+        return 0;
+    }
+
+    size_t bytes;
+    if (size_for_elems_i64(total, sizeof(f16), &bytes)) {
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+
+    if (!input->data || !weights_s->data || !weights_t->data) {
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+
+    (*out)->data = (f16*)malloc(bytes);
+    if (!(*out)->data) {
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+
+    f16 *temp1 = (f16*)malloc(bytes);
+    f16 *temp2 = (f16*)malloc(bytes);
+
+    if (!temp1 || !temp2) {
+        free(temp1);
+        free(temp2);
+        free((*out)->data);
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+
+    if (f16_matmul(input->data, weights_s->data, temp1, n, d, d) != 0) {
+        free(temp1);
+        free(temp2);
+        free((*out)->data);
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+    if (f16_layer_norm_2d(temp1, n, d, 1e-5f) != 0) {
+        free(temp1);
+        free(temp2);
+        free((*out)->data);
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+    if (f16_matmul(temp1, weights_t->data, temp2, n, d, d) != 0) {
+        free(temp1);
+        free(temp2);
+        free((*out)->data);
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+    if (f16_layer_norm_2d(temp2, n, d, 1e-5f) != 0) {
+        free(temp1);
+        free(temp2);
+        free((*out)->data);
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+
+    for (int64_t i = 0; i < total; i++) {
+        float v = f16_to_f32(temp2[i]) + f16_to_f32(input->data[i]);
+        (*out)->data[i] = f32_to_f16(v);
+    }
+
+    free(temp1);
+    free(temp2);
+
+    return 0;
+}
+
+int futhark_entry_rsf_backward(struct futhark_context *ctx,
+                                struct futhark_f16_2d **out,
+                                struct futhark_f16_2d *grad_output,
+                                struct futhark_f16_2d *weights) {
+    (void)ctx;
+    if (!grad_output || !weights || !out) return 1;
+    if (grad_output->shape[0] < 0 || grad_output->shape[1] < 0) return 1;
+    if (weights->shape[0] < 0 || weights->shape[1] < 0) return 1;
+
+    int64_t n = grad_output->shape[0];
+    int64_t d = grad_output->shape[1];
+
+    if (weights->shape[0] != d || weights->shape[1] != d) return 1;
+    if (check_size_overflow_2(n, d)) return 1;
+
+    *out = (struct futhark_f16_2d*)malloc(sizeof(struct futhark_f16_2d));
+    if (!*out) return 1;
+
+    (*out)->shape[0] = n;
+    (*out)->shape[1] = d;
+
+    int64_t total = n * d;
+    if (total == 0) {
+        (*out)->data = NULL;
+        return 0;
+    }
+
+    size_t bytes;
+    if (size_for_elems_i64(total, sizeof(f16), &bytes)) {
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+
+    if (!grad_output->data || !weights->data) {
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+
+    (*out)->data = (f16*)malloc(bytes);
+    if (!(*out)->data) {
+        free(*out);
+        *out = NULL;
+        return 1;
+    }
+
+    for (int64_t i = 0; i < n; i++) {
+        for (int64_t j = 0; j < d; j++) {
+            float sum = 0.0f;
+            for (int64_t k = 0; k < d; k++) {
+                float gv = f16_to_f32(grad_output->data[i * d + k]);
+                float wv = f16_to_f32(weights->data[k * d + j]);
+                sum += gv * wv;
+            }
+            (*out)->data[i * d + j] = f32_to_f16(sum);
+        }
+    }
+
+    return 0;
+}
+
+int futhark_entry_scale_weights_inplace(struct futhark_context *ctx,
+                                         struct futhark_f16_2d *weights,
+                                         float scale) {
+    (void)ctx;
+    if (!weights) return 1;
+    if (weights->shape[0] < 0 || weights->shape[1] < 0) return 1;
+    if (!weights->data) {
+        if (weights->shape[0] == 0 || weights->shape[1] == 0) return 0;
+        return 1;
+    }
+
+    int64_t total = weights->shape[0] * weights->shape[1];
+    if (total == 0) return 0;
+
+    for (int64_t i = 0; i < total; i++) {
+        float v = f16_to_f32(weights->data[i]);
+        weights->data[i] = f32_to_f16(v * scale);
+    }
+
+    return 0;
+}
+
+static int alloc_f16_2d(struct futhark_f16_2d **arr, int64_t dim0, int64_t dim1) {
+    if (!arr) return 1;
+    if (dim0 < 0 || dim1 < 0) return 1;
+    if (check_size_overflow_2(dim0, dim1)) return 1;
+    *arr = (struct futhark_f16_2d*)malloc(sizeof(struct futhark_f16_2d));
+    if (!*arr) return 1;
+    (*arr)->shape[0] = dim0;
+    (*arr)->shape[1] = dim1;
+    int64_t total = dim0 * dim1;
+    if (total == 0) {
+        (*arr)->data = NULL;
+        return 0;
+    }
+    size_t bytes;
+    if (size_for_elems_i64(total, sizeof(f16), &bytes)) {
+        free(*arr);
+        *arr = NULL;
+        return 1;
+    }
+    (*arr)->data = (f16*)malloc(bytes);
+    if (!(*arr)->data) {
+        free(*arr);
+        *arr = NULL;
+        return 1;
+    }
+    return 0;
+}
+
+static int copy_f16_2d(struct futhark_f16_2d *dst, const struct futhark_f16_2d *src) {
+    if (!dst || !src) return 1;
+    if (src->shape[0] < 0 || src->shape[1] < 0) return 1;
+    if (check_size_overflow_2(src->shape[0], src->shape[1])) return 1;
+    int64_t total = src->shape[0] * src->shape[1];
+    if (total == 0) return 0;
+    if (!dst->data || !src->data) return 1;
+    size_t bytes;
+    if (size_for_elems_i64(total, sizeof(f16), &bytes)) return 1;
+    memcpy(dst->data, src->data, bytes);
+    return 0;
+}
+
+int futhark_entry_training_step(
+    struct futhark_context *ctx,
+    struct futhark_f16_2d **new_weights_s,
+    struct futhark_f16_2d **new_weights_t,
+    struct futhark_f16_2d **new_velocity_s,
+    struct futhark_f16_2d **new_velocity_t,
+    f16 *loss,
+    struct futhark_f16_2d *inputs,
+    struct futhark_f16_2d *targets,
+    struct futhark_f16_2d *weights_s,
+    struct futhark_f16_2d *weights_t,
+    struct futhark_f16_2d *velocity_s,
+    struct futhark_f16_2d *velocity_t,
+    f16 learning_rate,
+    f16 momentum
+) {
+    (void)ctx;
+    if (!inputs || !targets || !weights_s || !weights_t || !velocity_s || !velocity_t) return 1;
+    if (!new_weights_s || !new_weights_t || !new_velocity_s || !new_velocity_t || !loss) return 1;
+
+    if (inputs->shape[0] < 0 || inputs->shape[1] < 0) return 1;
+    if (targets->shape[0] < 0 || targets->shape[1] < 0) return 1;
+    if (weights_s->shape[0] < 0 || weights_s->shape[1] < 0) return 1;
+    if (weights_t->shape[0] < 0 || weights_t->shape[1] < 0) return 1;
+    if (velocity_s->shape[0] < 0 || velocity_s->shape[1] < 0) return 1;
+    if (velocity_t->shape[0] < 0 || velocity_t->shape[1] < 0) return 1;
+
+    int64_t n = inputs->shape[0];
+    int64_t d = inputs->shape[1];
+
+    if (targets->shape[0] != n || targets->shape[1] != d) return 1;
+    if (weights_s->shape[0] != d || weights_s->shape[1] != d) return 1;
+    if (weights_t->shape[0] != d || weights_t->shape[1] != d) return 1;
+    if (velocity_s->shape[0] != d || velocity_s->shape[1] != d) return 1;
+    if (velocity_t->shape[0] != d || velocity_t->shape[1] != d) return 1;
+
+    if (check_size_overflow_2(n, d)) return 1;
+    if (check_size_overflow_2(d, d)) return 1;
+
+    int64_t total_elements = n * d;
+    int64_t weight_size = d * d;
+
+    if ((n == 0 || d == 0) || total_elements == 0 || weight_size == 0) {
+        *loss = f32_to_f16(0.0f);
+
+        if (alloc_f16_2d(new_weights_s, d, d) != 0) return 1;
+        if (alloc_f16_2d(new_weights_t, d, d) != 0) return 1;
+        if (alloc_f16_2d(new_velocity_s, d, d) != 0) return 1;
+        if (alloc_f16_2d(new_velocity_t, d, d) != 0) return 1;
+
+        if (copy_f16_2d(*new_weights_s, weights_s) != 0) return 1;
+        if (copy_f16_2d(*new_weights_t, weights_t) != 0) return 1;
+        if (copy_f16_2d(*new_velocity_s, velocity_s) != 0) return 1;
+        if (copy_f16_2d(*new_velocity_t, velocity_t) != 0) return 1;
+
+        return 0;
+    }
+
+    if (!inputs->data || !targets->data || !weights_s->data || !weights_t->data || !velocity_s->data || !velocity_t->data) return 1;
+
+    float lr = f16_to_f32(learning_rate);
+    float mom = f16_to_f32(momentum);
+
+    size_t bytes_x, bytes_w, bytes_y;
+    if (size_for_elems_i64(total_elements, sizeof(float), &bytes_x)) return 1;
+    if (size_for_elems_i64(weight_size, sizeof(float), &bytes_w)) return 1;
+    if (size_for_elems_i64(total_elements, sizeof(float), &bytes_y)) return 1;
+
+    float *X = (float*)malloc(bytes_x);
+    float *T = (float*)malloc(bytes_x);
+    float *Ws = (float*)malloc(bytes_w);
+    float *Wt = (float*)malloc(bytes_w);
+    float *V_s = (float*)malloc(bytes_w);
+    float *V_t = (float*)malloc(bytes_w);
+
+    float *Z1 = (float*)malloc(bytes_y);
+    float *Y1 = (float*)malloc(bytes_y);
+    float *Z2 = (float*)malloc(bytes_y);
+    float *Y2 = (float*)malloc(bytes_y);
+    float *O = (float*)malloc(bytes_y);
+
+    float *invstd1 = (float*)malloc((size_t)n * sizeof(float));
+    float *invstd2 = (float*)malloc((size_t)n * sizeof(float));
+
+    float *dO = (float*)malloc(bytes_y);
+    float *dY2 = (float*)malloc(bytes_y);
+    float *dZ2 = (float*)malloc(bytes_y);
+    float *dY1 = (float*)malloc(bytes_y);
+    float *dZ1 = (float*)malloc(bytes_y);
+
+    float *dWs = (float*)malloc(bytes_w);
+    float *dWt = (float*)malloc(bytes_w);
+
+    float *tmp_dY1 = (float*)malloc(bytes_y);
+
+    if (!X || !T || !Ws || !Wt || !V_s || !V_t || !Z1 || !Y1 || !Z2 || !Y2 || !O || !invstd1 || !invstd2 ||
+        !dO || !dY2 || !dZ2 || !dY1 || !dZ1 || !dWs || !dWt || !tmp_dY1) {
+        free(X); free(T); free(Ws); free(Wt); free(V_s); free(V_t);
+        free(Z1); free(Y1); free(Z2); free(Y2); free(O);
+        free(invstd1); free(invstd2);
+        free(dO); free(dY2); free(dZ2); free(dY1); free(dZ1);
+        free(dWs); free(dWt); free(tmp_dY1);
+        return 1;
+    }
+
+    for (int64_t i = 0; i < total_elements; i++) {
+        X[i] = f16_to_f32(inputs->data[i]);
+        T[i] = f16_to_f32(targets->data[i]);
+    }
+    for (int64_t i = 0; i < weight_size; i++) {
+        Ws[i] = f16_to_f32(weights_s->data[i]);
+        Wt[i] = f16_to_f32(weights_t->data[i]);
+        V_s[i] = f16_to_f32(velocity_s->data[i]);
+        V_t[i] = f16_to_f32(velocity_t->data[i]);
+    }
+
+    if (matmul_f32_nn(X, Ws, Z1, n, d, d) != 0) {
+        free(X); free(T); free(Ws); free(Wt); free(V_s); free(V_t);
+        free(Z1); free(Y1); free(Z2); free(Y2); free(O);
+        free(invstd1); free(invstd2);
+        free(dO); free(dY2); free(dZ2); free(dY1); free(dZ1);
+        free(dWs); free(dWt); free(tmp_dY1);
+        return 1;
+    }
+
+    for (int64_t i = 0; i < n; i++) {
+        if (layer_norm_forward_row(&Y1[i * d], &Z1[i * d], d, 1e-5f, &invstd1[i]) != 0) {
+            free(X); free(T); free(Ws); free(Wt); free(V_s); free(V_t);
+            free(Z1); free(Y1); free(Z2); free(Y2); free(O);
+            free(invstd1); free(invstd2);
+            free(dO); free(dY2); free(dZ2); free(dY1); free(dZ1);
+            free(dWs); free(dWt); free(tmp_dY1);
+            return 1;
+        }
+    }
+
+    if (matmul_f32_nn(Y1, Wt, Z2, n, d, d) != 0) {
+        free(X); free(T); free(Ws); free(Wt); free(V_s); free(V_t);
+        free(Z1); free(Y1); free(Z2); free(Y2); free(O);
+        free(invstd1); free(invstd2);
+        free(dO); free(dY2); free(dZ2); free(dY1); free(dZ1);
+        free(dWs); free(dWt); free(tmp_dY1);
+        return 1;
+    }
+
+    for (int64_t i = 0; i < n; i++) {
+        if (layer_norm_forward_row(&Y2[i * d], &Z2[i * d], d, 1e-5f, &invstd2[i]) != 0) {
+            free(X); free(T); free(Ws); free(Wt); free(V_s); free(V_t);
+            free(Z1); free(Y1); free(Z2); free(Y2); free(O);
+            free(invstd1); free(invstd2);
+            free(dO); free(dY2); free(dZ2); free(dY1); free(dZ1);
+            free(dWs); free(dWt); free(tmp_dY1);
+            return 1;
+        }
+    }
+
+    for (int64_t i = 0; i < total_elements; i++) {
+        O[i] = Y2[i] + X[i];
+    }
+
+    float total_loss = 0.0f;
+    for (int64_t i = 0; i < total_elements; i++) {
+        float diff = O[i] - T[i];
+        total_loss += diff * diff;
+    }
+    float mean_loss = total_loss / (float)total_elements;
+    *loss = f32_to_f16(mean_loss);
+
+    float scale = 2.0f / (float)total_elements;
+    for (int64_t i = 0; i < total_elements; i++) {
+        dO[i] = scale * (O[i] - T[i]);
+        dY2[i] = dO[i];
+    }
+
+    for (int64_t i = 0; i < n; i++) {
+        if (layer_norm_backward_row(&dZ2[i * d], &dY2[i * d], &Y2[i * d], d, invstd2[i]) != 0) {
+            free(X); free(T); free(Ws); free(Wt); free(V_s); free(V_t);
+            free(Z1); free(Y1); free(Z2); free(Y2); free(O);
+            free(invstd1); free(invstd2);
+            free(dO); free(dY2); free(dZ2); free(dY1); free(dZ1);
+            free(dWs); free(dWt); free(tmp_dY1);
+            return 1;
+        }
+    }
+
+    if (matmul_f32_tn(Y1, dZ2, dWt, n, d, d) != 0) {
+        free(X); free(T); free(Ws); free(Wt); free(V_s); free(V_t);
+        free(Z1); free(Y1); free(Z2); free(Y2); free(O);
+        free(invstd1); free(invstd2);
+        free(dO); free(dY2); free(dZ2); free(dY1); free(dZ1);
+        free(dWs); free(dWt); free(tmp_dY1);
+        return 1;
+    }
+
+    if (matmul_f32_nt(dZ2, Wt, tmp_dY1, n, d, d) != 0) {
+        free(X); free(T); free(Ws); free(Wt); free(V_s); free(V_t);
+        free(Z1); free(Y1); free(Z2); free(Y2); free(O);
+        free(invstd1); free(invstd2);
+        free(dO); free(dY2); free(dZ2); free(dY1); free(dZ1);
+        free(dWs); free(dWt); free(tmp_dY1);
+        return 1;
+    }
+
+    memcpy(dY1, tmp_dY1, bytes_y);
+
+    for (int64_t i = 0; i < n; i++) {
+        if (layer_norm_backward_row(&dZ1[i * d], &dY1[i * d], &Y1[i * d], d, invstd1[i]) != 0) {
+            free(X); free(T); free(Ws); free(Wt); free(V_s); free(V_t);
+            free(Z1); free(Y1); free(Z2); free(Y2); free(O);
+            free(invstd1); free(invstd2);
+            free(dO); free(dY2); free(dZ2); free(dY1); free(dZ1);
+            free(dWs); free(dWt); free(tmp_dY1);
+            return 1;
+        }
+    }
+
+    if (matmul_f32_tn(X, dZ1, dWs, n, d, d) != 0) {
+        free(X); free(T); free(Ws); free(Wt); free(V_s); free(V_t);
+        free(Z1); free(Y1); free(Z2); free(Y2); free(O);
+        free(invstd1); free(invstd2);
+        free(dO); free(dY2); free(dZ2); free(dY1); free(dZ1);
+        free(dWs); free(dWt); free(tmp_dY1);
+        return 1;
+    }
+
+    if (alloc_f16_2d(new_weights_s, d, d) != 0) {
+        free(X); free(T); free(Ws); free(Wt); free(V_s); free(V_t);
+        free(Z1); free(Y1); free(Z2); free(Y2); free(O);
+        free(invstd1); free(invstd2);
+        free(dO); free(dY2); free(dZ2); free(dY1); free(dZ1);
+        free(dWs); free(dWt); free(tmp_dY1);
+        return 1;
+    }
+    if (alloc_f16_2d(new_weights_t, d, d) != 0) {
+        futhark_free_f16_2d(ctx, *new_weights_s);
+        free(X); free(T); free(Ws); free(Wt); free(V_s); free(V_t);
+        free(Z1); free(Y1); free(Z2); free(Y2); free(O);
+        free(invstd1); free(invstd2);
+        free(dO); free(dY2); free(dZ2); free(dY1); free(dZ1);
+        free(dWs); free(dWt); free(tmp_dY1);
+        return 1;
+    }
+    if (alloc_f16_2d(new_velocity_s, d, d) != 0) {
+        futhark_free_f16_2d(ctx, *new_weights_s);
+        futhark_free_f16_2d(ctx, *new_weights_t);
+        free(X); free(T); free(Ws); free(Wt); free(V_s); free(V_t);
+        free(Z1); free(Y1); free(Z2); free(Y2); free(O);
+        free(invstd1); free(invstd2);
+        free(dO); free(dY2); free(dZ2); free(dY1); free(dZ1);
+        free(dWs); free(dWt); free(tmp_dY1);
+        return 1;
+    }
+    if (alloc_f16_2d(new_velocity_t, d, d) != 0) {
+        futhark_free_f16_2d(ctx, *new_weights_s);
+        futhark_free_f16_2d(ctx, *new_weights_t);
+        futhark_free_f16_2d(ctx, *new_velocity_s);
+        free(X); free(T); free(Ws); free(Wt); free(V_s); free(V_t);
+        free(Z1); free(Y1); free(Z2); free(Y2); free(O);
+        free(invstd1); free(invstd2);
+        free(dO); free(dY2); free(dZ2); free(dY1); free(dZ1);
+        free(dWs); free(dWt); free(tmp_dY1);
+        return 1;
+    }
+
+    for (int64_t i = 0; i < weight_size; i++) {
+        float new_vs = mom * V_s[i] + lr * dWs[i];
+        float new_vt = mom * V_t[i] + lr * dWt[i];
+        float new_ws = Ws[i] - new_vs;
+        float new_wt = Wt[i] - new_vt;
+        (*new_velocity_s)->data[i] = f32_to_f16(new_vs);
+        (*new_velocity_t)->data[i] = f32_to_f16(new_vt);
+        (*new_weights_s)->data[i] = f32_to_f16(new_ws);
+        (*new_weights_t)->data[i] = f32_to_f16(new_wt);
+    }
+
+    free(X); free(T); free(Ws); free(Wt); free(V_s); free(V_t);
+    free(Z1); free(Y1); free(Z2); free(Y2); free(O);
+    free(invstd1); free(invstd2);
+    free(dO); free(dY2); free(dZ2); free(dY1); free(dZ1);
+    free(dWs); free(dWt); free(tmp_dY1);
+
+    return 0;
+}
+
+========================================
+FILE: src/hw/accel/futhark_kernels.fut
+========================================
+
+let matmul_tiled [m][n][k] (a: [m][k]f32) (b: [k][n]f32): [m][n]f32 =
+  let tile_size = 16i64
+  in map (\i ->
+    map (\j ->
+      let tiles = k / tile_size
+      in reduce (+) 0f32
+        (map (\t ->
+          reduce (+) 0f32
+            (map (\kk ->
+              a[i, t*tile_size + kk] * b[t*tile_size + kk, j]
+            ) (iota tile_size))
+        ) (iota tiles))
+    ) (iota n)
+  ) (iota m)
+
+let batched_matmul [b][m][n][k] (a: [b][m][k]f32) (c: [b][k][n]f32): [b][m][n]f32 =
+  map2 (\a_mat c_mat -> matmul_tiled a_mat c_mat) a c
+
+let dot_product [n] (a: [n]f32) (b: [n]f32): f32 =
+  reduce (+) 0f32 (map2 (*) a b)
+
+let softmax [n] (x: [n]f32): [n]f32 =
+  let max_val = reduce f32.max (-f32.inf) x
+  let exp_x = map (\xi -> f32.exp (xi - max_val)) x
+  let sum = reduce (+) 0f32 exp_x
+  in map (/ sum) exp_x
+
+let layer_norm [n] (x: [n]f32) (gamma: [n]f32) (beta: [n]f32) (eps: f32): [n]f32 =
+  let mean = (reduce (+) 0f32 x) / f32.i64 n
+  let variance = (reduce (+) 0f32 (map (\xi -> (xi - mean) * (xi - mean)) x)) / f32.i64 n
+  let std_dev = f32.sqrt (variance + eps)
+  in map3 (\xi g b -> g * ((xi - mean) / std_dev) + b) x gamma beta
+
+let relu [n] (x: [n]f32): [n]f32 =
+  map (\xi -> f32.max 0f32 xi) x
+
+let gelu [n] (x: [n]f32): [n]f32 =
+  let sqrt_2_over_pi = 0.7978845608f32
+  in map (\xi ->
+    let cdf = 0.5f32 * (1.0f32 + f32.tanh (sqrt_2_over_pi * (xi + 0.044715f32 * xi * xi * xi)))
+    in xi * cdf
+  ) x
+
+let spectral_clip [n] (fisher: [n]f32) (clip_val: f32): [n]f32 =
+  map (\f -> f32.max f clip_val) fisher
+
+let batch_reduce [b][n] (gradients: [b][n]f32): [n]f32 =
+  reduce_comm (\a b -> map2 (+) a b) (replicate n 0f32) gradients
+
+let score_segments [n] (query_hash: u64) (segment_hashes: [n]u64) (base_scores: [n]f32): [n]f32 =
+  map2 (\hash score ->
+    let match_bonus = if hash == query_hash then 1.0f32 else 0.0f32
+    in score + match_bonus
+  ) segment_hashes base_scores
+
+let topk [n] (k: i64) (scores: [n]f32) (indices: [n]i64): ([k]f32, [k]i64) =
+  let sorted_pairs = zip scores indices
+                      |> radix_sort_by_key (.0) f32.num_bits f32.get_bit
+  let top = take k sorted_pairs
+  in (map (.0) top, map (.1) top)
+
+let rsf_scatter [n] (x: [n]f32) (indices: [n]i64): [n]f32 =
+  let half = n / 2
+  in map (\i ->
+    if i < half then
+      let j = indices[i] % half
+      in x[j] + x[j + half]
+    else
+      let j = indices[i - half] % half
+      in x[j] - x[j + half]
+  ) (iota n)
+
+let rsf_flow [n] (x: [n]f32) (s_weight: [n]f32) (t_weight: [n]f32) (s_bias: [n]f32) (t_bias: [n]f32): [n]f32 =
+  let half = n / 2
+  let x_s = map (\i -> x[i] * s_weight[i] + s_bias[i]) (iota half)
+  let x_t = map (\i -> x[i + half] * t_weight[i] + t_bias[i]) (iota half)
+  let combined = map2 (+) x_s x_t
+  in scatter (replicate n 0f32) (iota n) (map (\i -> if i < half then combined[i] else combined[i - half]) (iota n))
+
+let rsf_forward_layer [n] (x: [n]f32) (s_weight: [n]f32) (t_weight: [n]f32) (s_bias: [n]f32) (t_bias: [n]f32) (perm_indices: [n]i64): [n]f32 =
+  let scattered = rsf_scatter x perm_indices
+  in rsf_flow scattered s_weight t_weight s_bias t_bias
+
+let rsf_backward_scatter [n] (grad: [n]f32) (indices: [n]i64): [n]f32 =
+  let half = n / 2
+  in map (\i ->
+    if i < half then
+      let j = indices[i] % half
+      in grad[j] + grad[j + half]
+    else
+      let j = indices[i - half] % half
+      in grad[j] - grad[j + half]
+  ) (iota n)
+
+let rsf_backward_flow [n] (grad_out: [n]f32) (x: [n]f32) (s_weight: [n]f32) (t_weight: [n]f32): ([n]f32, [n]f32, [n]f32, [n]f32, [n]f32) =
+  let half = n / 2
+  let grad_s_bias = map (\i -> grad_out[i]) (iota half)
+  let grad_t_bias = map (\i -> grad_out[i + half]) (iota half)
+  let grad_s_weight = map2 (\g xi -> g * xi) grad_s_bias (map (\i -> x[i]) (iota half))
+  let grad_t_weight = map2 (\g xi -> g * xi) grad_t_bias (map (\i -> x[i + half]) (iota half))
+  let grad_x_s = map2 (*) grad_s_bias s_weight
+  let grad_x_t = map2 (*) grad_t_bias t_weight
+  let grad_x = map (\i -> if i < half then grad_x_s[i] else grad_x_t[i - half]) (iota n)
+  let grad_s_weight_full = map (\i -> if i < half then grad_s_weight[i] else 0f32) (iota n)
+  let grad_t_weight_full = map (\i -> if i < half then grad_t_weight[i] else 0f32) (iota n)
+  let grad_s_bias_full = map (\i -> if i < half then grad_s_bias[i] else 0f32) (iota n)
+  let grad_t_bias_full = map (\i -> if i < half then grad_t_bias[i] else 0f32) (iota n)
+  in (grad_x, grad_s_weight_full, grad_t_weight_full, grad_s_bias_full, grad_t_bias_full)
+
+let rsf_backward_layer [n] (grad_out: [n]f32) (x: [n]f32) (s_weight: [n]f32) (t_weight: [n]f32) (perm_indices: [n]i64): ([n]f32, [n]f32, [n]f32, [n]f32, [n]f32) =
+  let (grad_x_flow, grad_s_w, grad_t_w, grad_s_b, grad_t_b) = rsf_backward_flow grad_out x s_weight t_weight
+  let grad_x = rsf_backward_scatter grad_x_flow perm_indices
+  in (grad_x, grad_s_w, grad_t_w, grad_s_b, grad_t_b)
+
+let hash_sequence [m] (tokens: [m]u32): u64 =
+  let multiplier = 31u64
+  in reduce (\h t -> h * multiplier + u64.u32 t) 0u64 tokens
+
+let ssi_hash_insert [n] (hashes: [n]u64) (new_hash: u64): [n+1]u64 =
+  let pos = reduce (+) 0i64 (map (\h -> if h < new_hash then 1i64 else 0i64) hashes)
+  let left = hashes[0:pos]
+  let right = hashes[pos:]
+  in left ++ [new_hash] ++ right
+
+let ssi_search [n][m] (tree_hashes: [n]u64) (query: [m]u32): i64 =
+  let query_hash = hash_sequence query
+  let distances = map (\h ->
+    let diff = if h > query_hash then h - query_hash else query_hash - h
+    in diff
+  ) tree_hashes
+  let pairs = zip (map f64.u64 distances) (iota n)
+  let min_pair = reduce (\a b -> if a.0 < b.0 then a else b) (f64.inf, 0i64) pairs
+  in min_pair.1
+
+let ssi_retrieve_topk [n][m] (tree_hashes: [n]u64) (scores: [n]f32) (query: [m]u32) (k: i64): ([k]u64, [k]f32) =
+  let query_hash = hash_sequence query
+  let adjusted_scores = map2 (\h score ->
+    let match_bonus = if h == query_hash then 10.0f32 else 0.0f32
+    let proximity = 1.0f32 / (1.0f32 + f32.u64 (if h > query_hash then h - query_hash else query_hash - h))
+    in score + match_bonus + proximity
+  ) tree_hashes scores
+  let sorted_indices = radix_sort_by_key (\i -> adjusted_scores[i]) f32.num_bits f32.get_bit (iota n)
+  let top_indices = take k sorted_indices
+  let top_hashes = map (\i -> tree_hashes[i]) top_indices
+  let top_scores = map (\i -> adjusted_scores[i]) top_indices
+  in (top_hashes, top_scores)
+
+let ssi_compute_similarity [m] (query: [m]u32) (candidate: [m]u32): f32 =
+  let matches = reduce (+) 0i64 (map2 (\q c -> if q == c then 1i64 else 0i64) query candidate)
+  let max_len = i64.max (length query) (length candidate)
+  in f32.i64 matches / f32.i64 max_len
+
+let ngram_hash [n] (tokens: [n]u32) (ngram_size: i64): []u64 =
+  let num_ngrams = n - ngram_size + 1
+  in map (\i ->
+    let ngram = tokens[i:i+ngram_size]
+    in hash_sequence ngram
+  ) (iota num_ngrams)
+
+let lsh_hash [n] (vec: [n]f32) (num_tables: i64) (seed: u64): [num_tables]u64 =
+  map (\table_idx ->
+    let table_seed = seed + u64.i64 table_idx
+    let proj = reduce (+) 0f32 (map2 (\v i ->
+      let pseudo_rand = f32.u64 ((table_seed + u64.i64 i) * 2654435761u64)
+      in v * pseudo_rand
+    ) vec (iota n))
+    in if proj > 0f32 then 1u64 else 0u64
+  ) (iota num_tables)
+
+let fisher_diagonal_update [n] (fisher: [n]f32) (gradient: [n]f32) (decay: f32): [n]f32 =
+  map2 (\f g -> decay * f + (1.0f32 - decay) * g * g) fisher gradient
+
+let spectral_natural_gradient [n] (gradient: [n]f32) (fisher: [n]f32) (damping: f32): [n]f32 =
+  map2 (\g f -> g / (f + damping)) gradient fisher
+
+let attention [seq_len][d_model] (query: [seq_len][d_model]f32) (key: [seq_len][d_model]f32) (value: [seq_len][d_model]f32): [seq_len][d_model]f32 =
+  let scores = map (\q -> map (\k -> dot_product q k) key) query
+  let scaled_scores = map (\row -> map (/ f32.sqrt (f32.i64 d_model)) row) scores
+  let attention_weights = map softmax scaled_scores
+  in map (\weights -> reduce_comm (\acc pair -> map2 (+) acc (let (w, v) = pair in map (* w) v)) (replicate d_model 0f32) (zip weights value)) attention_weights
+
+let conv1d [input_len][kernel_size] (input: [input_len]f32) (kernel: [kernel_size]f32): [input_len - kernel_size + 1]f32 =
+  map (\i ->
+    reduce (+) 0f32 (map2 (*) (input[i:i+kernel_size]) kernel)
+  ) (iota (input_len - kernel_size + 1))
+
+let maxpool1d [input_len] (input: [input_len]f32) (pool_size: i64): [input_len / pool_size]f32 =
+  map (\i ->
+    let pool_start = i * pool_size
+    let pool_end = pool_start + pool_size
+    in reduce f32.max (-f32.inf) input[pool_start:pool_end]
+  ) (iota (input_len / pool_size))
+
+let elem_add [n] (a: [n]f32) (b: [n]f32): [n]f32 = map2 (+) a b
+let elem_mul [n] (a: [n]f32) (b: [n]f32): [n]f32 = map2 (*) a b
+let elem_div [n] (a: [n]f32) (b: [n]f32): [n]f32 = map2 (/) a b
+let elem_sub [n] (a: [n]f32) (b: [n]f32): [n]f32 = map2 (-) a b
+
+let scalar_add [n] (a: [n]f32) (s: f32): [n]f32 = map (+ s) a
+let scalar_mul [n] (a: [n]f32) (s: f32): [n]f32 = map (* s) a
+let scalar_div [n] (a: [n]f32) (s: f32): [n]f32 = map (/ s) a
+
+let sum [n] (x: [n]f32): f32 = reduce (+) 0f32 x
+let mean [n] (x: [n]f32): f32 = (reduce (+) 0f32 x) / f32.i64 n
+let max [n] (x: [n]f32): f32 = reduce f32.max (-f32.inf) x
+let min [n] (x: [n]f32): f32 = reduce f32.min f32.inf x
+
+entry matmul [m][n][k] (a: [m][k]f32) (b: [k][n]f32): [m][n]f32 = matmul_tiled a b
+entry batch_matmul [b][m][n][k] (a: [b][m][k]f32) (c: [b][k][n]f32): [b][m][n]f32 = batched_matmul a c
+entry dot [n] (a: [n]f32) (b: [n]f32): f32 = dot_product a b
+
+entry apply_softmax [n] (x: [n]f32): [n]f32 = softmax x
+entry apply_layer_norm [n] (x: [n]f32) (gamma: [n]f32) (beta: [n]f32) (eps: f32): [n]f32 = layer_norm x gamma beta eps
+entry apply_relu [n] (x: [n]f32): [n]f32 = relu x
+entry apply_gelu [n] (x: [n]f32): [n]f32 = gelu x
+
+entry clip_fisher [n] (fisher: [n]f32) (clip_val: f32): [n]f32 = spectral_clip fisher clip_val
+entry reduce_gradients [b][n] (gradients: [b][n]f32): [n]f32 = batch_reduce gradients
+entry update_fisher [n] (fisher: [n]f32) (grad: [n]f32) (decay: f32): [n]f32 = fisher_diagonal_update fisher grad decay
+entry compute_natural_grad [n] (grad: [n]f32) (fisher: [n]f32) (damping: f32): [n]f32 = spectral_natural_gradient grad fisher damping
+
+entry rank_segments [n] (query_hash: u64) (segment_hashes: [n]u64) (base_scores: [n]f32): [n]f32 = score_segments query_hash segment_hashes base_scores
+entry select_topk [n] (k: i64) (scores: [n]f32): ([k]f32, [k]i64) = topk k scores (iota n)
+
+entry rsf_forward [n] (x: [n]f32) (s_w: [n]f32) (t_w: [n]f32) (s_b: [n]f32) (t_b: [n]f32) (perm: [n]i64): [n]f32 = rsf_forward_layer x s_w t_w s_b t_b perm
+entry rsf_backward [n] (grad: [n]f32) (x: [n]f32) (s_w: [n]f32) (t_w: [n]f32) (perm: [n]i64): ([n]f32, [n]f32, [n]f32, [n]f32, [n]f32) = rsf_backward_layer grad x s_w t_w perm
+
+entry ssi_hash_tokens [m] (tokens: [m]u32): u64 = hash_sequence tokens
+entry ssi_find_nearest [n][m] (tree: [n]u64) (query: [m]u32): i64 = ssi_search tree query
+entry ssi_get_topk [n][m] (tree: [n]u64) (scores: [n]f32) (query: [m]u32) (k: i64): ([k]u64, [k]f32) = ssi_retrieve_topk tree scores query k
+entry ssi_similarity [m] (query: [m]u32) (candidate: [m]u32): f32 = ssi_compute_similarity query candidate
+
+entry compute_ngram_hashes [n] (tokens: [n]u32) (ngram_size: i64): []u64 = ngram_hash tokens ngram_size
+entry compute_lsh [n] (vec: [n]f32) (num_tables: i64) (seed: u64): [num_tables]u64 = lsh_hash vec num_tables seed
+
+entry compute_attention [seq_len][d_model] (query: [seq_len][d_model]f32) (key: [seq_len][d_model]f32) (value: [seq_len][d_model]f32): [seq_len][d_model]f32 = attention query key value
+
+entry apply_conv1d [input_len][kernel_size] (input: [input_len]f32) (kernel: [kernel_size]f32): [input_len - kernel_size + 1]f32 = conv1d input kernel
+entry apply_maxpool1d [input_len] (input: [input_len]f32) (pool_size: i64): [input_len / pool_size]f32 = maxpool1d input pool_size
+
+entry add_arrays [n] (a: [n]f32) (b: [n]f32): [n]f32 = elem_add a b
+entry mul_arrays [n] (a: [n]f32) (b: [n]f32): [n]f32 = elem_mul a b
+entry div_arrays [n] (a: [n]f32) (b: [n]f32): [n]f32 = elem_div a b
+entry sub_arrays [n] (a: [n]f32) (b: [n]f32): [n]f32 = elem_sub a b
+
+entry add_scalar [n] (a: [n]f32) (s: f32): [n]f32 = scalar_add a s
+entry mul_scalar [n] (a: [n]f32) (s: f32): [n]f32 = scalar_mul a s
+entry div_scalar [n] (a: [n]f32) (s: f32): [n]f32 = scalar_div a s
+
+entry array_sum [n] (x: [n]f32): f32 = sum x
+entry array_mean [n] (x: [n]f32): f32 = mean x
+entry array_max [n] (x: [n]f32): f32 = max x
+entry array_min [n] (x: [n]f32): f32 = min x
+
+type complex = {re: f32, im: f32}
+
+let complex_add (a: complex) (b: complex): complex =
+  {re = a.re + b.re, im = a.im + b.im}
+
+let complex_sub (a: complex) (b: complex): complex =
+  {re = a.re - b.re, im = a.im - b.im}
+
+let complex_mul (a: complex) (b: complex): complex =
+  {re = a.re * b.re - a.im * b.im, im = a.re * b.im + a.im * b.re}
+
+let complex_conj (a: complex): complex =
+  {re = a.re, im = -a.im}
+
+let complex_abs (a: complex): f32 =
+  f32.sqrt (a.re * a.re + a.im * a.im)
+
+let complex_abs_sq (a: complex): f32 =
+  a.re * a.re + a.im * a.im
+
+let complex_scale (s: f32) (a: complex): complex =
+  {re = s * a.re, im = s * a.im}
+
+let complex_from_polar (r: f32) (theta: f32): complex =
+  {re = r * f32.cos theta, im = r * f32.sin theta}
+
+let complex_normalize (a: complex): complex =
+  let mag = complex_abs a
+  in if mag > 0f32 then complex_scale (1f32 / mag) a else a
+
+let rgpu_edge_quality_to_weight (quality: i32): f32 =
+  match quality
+  case 0 -> 0.25f32
+  case 1 -> 1.0f32
+  case 2 -> 0.75f32
+  case 3 -> 0.1f32
+  case 4 -> 0.5f32
+  case _ -> 0.0f32
+
+let rgpu_edge_quality_to_weight_batch [n] (qualities: [n]i32): [n]f32 =
+  map rgpu_edge_quality_to_weight qualities
+
+let rgpu_propagate_quality [n] (edge_sources: [n]i64) (edge_targets: [n]i64) (edge_qualities: [n]i32) (node_qualities: []i32) (iterations: i64): [n]i32 =
+  let propagate_once qualities =
+    map3 (\src tgt q ->
+      let src_q = if src >= 0 && src < i64.i32 (length node_qualities) then node_qualities[src] else q
+      let tgt_q = if tgt >= 0 && tgt < i64.i32 (length node_qualities) then node_qualities[tgt] else q
+      let combined = i32.min src_q (i32.min tgt_q q)
+      in if combined == 3 then 3 else i32.max q combined
+    ) edge_sources edge_targets qualities
+  in loop current_qualities = edge_qualities for _i < iterations do
+    propagate_once current_qualities
+
+let rgpu_compute_degree_sequence [num_nodes][num_edges] (edge_sources: [num_edges]i64) (edge_targets: [num_edges]i64): ([num_nodes]i64, [num_nodes]i64) =
+  let out_degrees = 
+    reduce_by_index (replicate num_nodes 0i64) (+) 0i64 edge_sources (replicate num_edges 1i64)
+  let in_degrees = 
+    reduce_by_index (replicate num_nodes 0i64) (+) 0i64 edge_targets (replicate num_edges 1i64)
+  in (out_degrees, in_degrees)
+
+let rgpu_canonical_form_signature [num_nodes][num_edges] (edge_sources: [num_edges]i64) (edge_targets: [num_edges]i64) (edge_qualities: [num_edges]i32): u64 =
+  let (out_degrees, in_degrees) = rgpu_compute_degree_sequence edge_sources edge_targets
+  let degree_hash = reduce (\h d -> h * 31u64 + u64.i64 d) 0u64 out_degrees
+  let in_degree_hash = reduce (\h d -> h * 37u64 + u64.i64 d) 0u64 in_degrees
+  let quality_hash = reduce (\h q -> h * 41u64 + u64.i32 q) 0u64 edge_qualities
+  let node_count_hash = u64.i64 num_nodes * 1000003u64
+  let edge_count_hash = u64.i64 num_edges * 999983u64
+  in degree_hash ^ in_degree_hash ^ quality_hash ^ node_count_hash ^ edge_count_hash
+
+let rgpu_compute_fractal_dimension [num_nodes][num_edges] (node_hashes: [num_nodes]u64) (edge_sources: [num_edges]i64) (edge_targets: [num_edges]i64): f32 =
+  let box_sizes = [1i64, 2i64, 4i64, 8i64, 16i64]
+  let box_counts = map (\box_size ->
+    let boxes = map (\h -> i64.u64 (h % u64.i64 box_size)) node_hashes
+    let unique_mask = map2 (\i b -> 
+      let earlier = map (\j -> if j < i && boxes[j] == b then 1i64 else 0i64) (iota num_nodes)
+      in reduce (+) 0i64 earlier == 0
+    ) (iota num_nodes) boxes
+    in reduce (+) 0i64 (map (\m -> if m then 1i64 else 0i64) unique_mask)
+  ) box_sizes
+  let valid_counts = filter (> 0i64) box_counts
+  let valid_sizes = map (\i -> box_sizes[i]) (filter (\i -> box_counts[i] > 0) (iota 5))
+  let n_valid = length valid_counts
+  in if n_valid < 2 then 1.0f32 else
+    let log_sizes = map (\s -> f32.log (f32.i64 s)) valid_sizes
+    let log_counts = map (\c -> f32.log (f32.i64 c)) valid_counts
+    let sum_x = reduce (+) 0f32 log_sizes
+    let sum_y = reduce (+) 0f32 log_counts
+    let sum_xy = reduce (+) 0f32 (map2 (*) log_sizes log_counts)
+    let sum_x2 = reduce (+) 0f32 (map (\x -> x * x) log_sizes)
+    let n = f32.i64 n_valid
+    let denominator = n * sum_x2 - sum_x * sum_x
+    in if f32.abs denominator < 1e-10f32 then 1.0f32 else
+      let slope = (n * sum_xy - sum_x * sum_y) / denominator
+      in f32.abs slope
+
+let rgpu_update_edge_weights [n] (current_weights: [n]f32) (feedback: [n]f32) (learning_rate: f32): [n]f32 =
+  map2 (\w f ->
+    let delta = learning_rate * f
+    let new_weight = w + delta
+    in f32.max 0.0f32 (f32.min 1.0f32 new_weight)
+  ) current_weights feedback
+
+let rgpu_adaptive_weight [n] (base_weights: [n]f32) (temporal_factors: [n]f32) (spatial_factors: [n]f32) (semantic_factors: [n]f32): [n]f32 =
+  map4 (\base temp spat sem ->
+    let adaptive = base * temp * spat * sem
+    in f32.max 0.0f32 (f32.min 1.0f32 adaptive)
+  ) base_weights temporal_factors spatial_factors semantic_factors
+
+let rgpu_propagate_weights [num_nodes][num_edges] (edge_weights: [num_edges]f32) (edge_sources: [num_edges]i64) (edge_targets: [num_edges]i64) (source_node: i64) (iterations: i64) (decay: f32): [num_edges]f32 =
+  let propagate_once (weights: [num_edges]f32) (visited: [num_nodes]bool) (iteration: i64): ([num_edges]f32, [num_nodes]bool) =
+    let decay_factor = f32.pow decay (f32.i64 iteration)
+    let new_weights = map3 (\w src tgt ->
+      let src_visited = if src >= 0 && src < num_nodes then visited[src] else false
+      let tgt_visited = if tgt >= 0 && tgt < num_nodes then visited[tgt] else false
+      in if src_visited || tgt_visited then w * decay_factor else w
+    ) weights edge_sources edge_targets
+    let newly_visited = map2 (\src tgt ->
+      let src_v = if src >= 0 && src < num_nodes then visited[src] else false
+      let tgt_v = if tgt >= 0 && tgt < num_nodes then visited[tgt] else false
+      in src_v || tgt_v
+    ) edge_sources edge_targets
+    let new_visited_nodes = 
+      reduce_by_index (copy visited) (||) false 
+        (edge_targets ++ edge_sources) 
+        (newly_visited ++ newly_visited)
+    in (new_weights, new_visited_nodes)
+  let initial_visited = map (\i -> i == source_node) (iota num_nodes)
+  let (final_weights, _) = loop (weights, visited) = (edge_weights, initial_visited) for i < iterations do
+    propagate_once weights visited i
+  in final_weights
+
+let rgpu_xy_route (src_x: i64) (src_y: i64) (dst_x: i64) (dst_y: i64) (grid_width: i64): (i64, []i64) =
+  let dx = i64.abs (dst_x - src_x)
+  let dy = i64.abs (dst_y - src_y)
+  let total_hops = dx + dy
+  let path_x_dir = if dst_x > src_x then 1i64 else -1i64
+  let path_y_dir = if dst_y > src_y then 1i64 else -1i64
+  let x_steps = map (\i -> 
+    let current_x = src_x + (i + 1) * path_x_dir
+    in src_y * grid_width + current_x
+  ) (iota dx)
+  let y_steps = map (\i ->
+    let current_y = src_y + (i + 1) * path_y_dir
+    in current_y * grid_width + dst_x
+  ) (iota dy)
+  in (total_hops, x_steps ++ y_steps)
+
+let rgpu_route_cost (src_x: i64) (src_y: i64) (dst_x: i64) (dst_y: i64) (hop_cost: f32) (congestion_factor: f32): f32 =
+  let dx = f32.i64 (i64.abs (dst_x - src_x))
+  let dy = f32.i64 (i64.abs (dst_y - src_y))
+  let base_cost = (dx + dy) * hop_cost
+  let manhattan_distance = dx + dy
+  let congestion_penalty = congestion_factor * manhattan_distance * manhattan_distance
+  in base_cost + congestion_penalty
+
+let rgpu_route_cost_batch [n] (src_xs: [n]i64) (src_ys: [n]i64) (dst_xs: [n]i64) (dst_ys: [n]i64) (hop_cost: f32) (congestion_factor: f32): [n]f32 =
+  map4 (\sx sy dx dy -> rgpu_route_cost sx sy dx dy hop_cost congestion_factor) src_xs src_ys dst_xs dst_ys
+
+let rgpu_balance_load [num_cores] (core_loads: [num_cores]f32): [num_cores]f32 =
+  let total_load = reduce (+) 0f32 core_loads
+  let avg_load = total_load / f32.i64 num_cores
+  let max_deviation = 0.1f32 * avg_load
+  in map (\load ->
+    if load > avg_load + max_deviation then avg_load + max_deviation
+    else if load < avg_load - max_deviation then avg_load - max_deviation
+    else load
+  ) core_loads
+
+let rgpu_compute_core_utilization [num_cores] (cycles_active: [num_cores]i64) (cycles_idle: [num_cores]i64): [num_cores]f32 =
+  map2 (\active idle ->
+    let total = active + idle
+    in if total > 0 then f32.i64 active / f32.i64 total else 0.0f32
+  ) cycles_active cycles_idle
+
+let rgpu_should_gate_core (utilization: f32) (low_threshold: f32) (current_power: f32) (power_budget: f32): bool =
+  utilization < low_threshold && current_power > power_budget * 0.5f32
+
+let rgpu_should_gate_core_batch [n] (utilizations: [n]f32) (low_threshold: f32) (current_power: f32) (power_budget: f32): [n]bool =
+  map (\u -> rgpu_should_gate_core u low_threshold current_power power_budget) utilizations
+
+let rgpu_power_budget_check [num_cores] (core_powers: [num_cores]f32) (power_budget: f32): (bool, f32, f32) =
+  let total_power = reduce (+) 0f32 core_powers
+  let headroom = power_budget - total_power
+  let within_budget = total_power <= power_budget
+  in (within_budget, total_power, headroom)
+
+let rgpu_sparsity_mask [n] (workloads: [n]f32) (threshold: f32): [n]bool =
+  map (\w -> w >= threshold) workloads
+
+let rgpu_energy_savings [n] (workloads: [n]f32) (threshold: f32) (idle_power: f32) (active_power: f32): f32 =
+  let mask = rgpu_sparsity_mask workloads threshold
+  let inactive_count = reduce (+) 0i64 (map (\m -> if m then 0i64 else 1i64) mask)
+  let savings_per_core = active_power - idle_power
+  in f32.i64 inactive_count * savings_per_core
+
+let rgpu_compute_sparsity_ratio [n] (workloads: [n]f32) (threshold: f32): f32 =
+  let mask = rgpu_sparsity_mask workloads threshold
+  let inactive_count = reduce (+) 0i64 (map (\m -> if m then 0i64 else 1i64) mask)
+  in f32.i64 inactive_count / f32.i64 n
+
+let rgpu_quantum_correlation (state1: complex) (state2: complex): complex =
+  complex_mul state1 (complex_conj state2)
+
+let rgpu_quantum_correlation_batch [n] (states1: [n]complex) (states2: [n]complex): [n]complex =
+  map2 rgpu_quantum_correlation states1 states2
+
+let rgpu_entangle_states (state1: complex) (state2: complex): complex =
+  let sum_state = complex_add state1 state2
+  let sqrt_2_inv = 1.0f32 / f32.sqrt 2.0f32
+  in complex_scale sqrt_2_inv sum_state
+
+let rgpu_entangle_states_batch [n] (states1: [n]complex) (states2: [n]complex): [n]complex =
+  map2 rgpu_entangle_states states1 states2
+
+let rgpu_measure_probability (state: complex): f32 =
+  complex_abs_sq state
+
+let rgpu_measure_probability_batch [n] (states: [n]complex): [n]f32 =
+  map rgpu_measure_probability states
+
+let rgpu_hadamard_transform (state: complex): complex =
+  let one = {re = 1.0f32, im = 0.0f32}
+  let sum_state = complex_add state one
+  let sqrt_2_inv = 1.0f32 / f32.sqrt 2.0f32
+  let transformed = complex_scale sqrt_2_inv sum_state
+  in complex_normalize transformed
+
+let rgpu_hadamard_transform_batch [n] (states: [n]complex): [n]complex =
+  map rgpu_hadamard_transform states
+
+let rgpu_phase_shift (state: complex) (theta: f32): complex =
+  let rotation = complex_from_polar 1.0f32 theta
+  in complex_mul state rotation
+
+let rgpu_phase_shift_batch [n] (states: [n]complex) (thetas: [n]f32): [n]complex =
+  map2 rgpu_phase_shift states thetas
+
+let rgpu_pauli_x (state: complex): complex =
+  {re = state.im, im = state.re}
+
+let rgpu_pauli_y (state: complex): complex =
+  {re = -state.im, im = state.re}
+
+let rgpu_pauli_z (state: complex): complex =
+  let pi_rotation = complex_from_polar 1.0f32 f32.pi
+  in complex_mul state pi_rotation
+
+let rgpu_cnot (control: complex) (target: complex): (complex, complex) =
+  let should_flip = complex_abs control > 0.5f32
+  let new_target = if should_flip then {re = target.im, im = target.re} else target
+  in (control, new_target)
+
+let rgpu_fractal_transform (state: complex) (depth: i64): complex =
+  let transform_step (s: complex) (i: i64): complex =
+    let scale_factor = 1.0f32 / f32.pow 2.0f32 (f32.i64 i)
+    let phase = f32.atan2 s.im s.re
+    let rotation = complex_from_polar scale_factor (phase * scale_factor)
+    let sum_state = complex_add s rotation
+    let norm_factor = 1.0f32 / f32.sqrt (1.0f32 + scale_factor * scale_factor)
+    in complex_scale norm_factor sum_state
+  in loop current = state for i < depth do transform_step current i
+
+let rgpu_relational_and (state1: complex) (state2: complex): complex =
+  complex_normalize (complex_mul state1 state2)
+
+let rgpu_relational_or (state1: complex) (state2: complex): complex =
+  let sqrt_2_inv = 1.0f32 / f32.sqrt 2.0f32
+  let sum_state = complex_add state1 state2
+  in complex_normalize (complex_scale sqrt_2_inv sum_state)
+
+let rgpu_relational_xor (state1: complex) (state2: complex): complex =
+  let sqrt_2_inv = 1.0f32 / f32.sqrt 2.0f32
+  let diff_state = complex_sub state1 state2
+  in complex_normalize (complex_scale sqrt_2_inv diff_state)
+
+let rgpu_partition_nodes [num_nodes] (num_cores: i64): [num_nodes]i64 =
+  let nodes_per_core = num_nodes / num_cores
+  let remainder = num_nodes % num_cores
+  in map (\i ->
+    if i < remainder * (nodes_per_core + 1) then
+      i / (nodes_per_core + 1)
+    else
+      remainder + (i - remainder * (nodes_per_core + 1)) / nodes_per_core
+  ) (iota num_nodes)
+
+let rgpu_compute_partition_boundaries [num_nodes] (num_cores: i64): [num_cores + 1]i64 =
+  let nodes_per_core = num_nodes / num_cores
+  let remainder = num_nodes % num_cores
+  in map (\i ->
+    if i == 0 then 0i64
+    else if i <= remainder then i * (nodes_per_core + 1)
+    else remainder * (nodes_per_core + 1) + (i - remainder) * nodes_per_core
+  ) (iota (num_cores + 1))
+
+let rgpu_distribute_edges [num_edges] (edge_sources: [num_edges]i64) (edge_targets: [num_edges]i64) (node_partitions: []i64): [num_edges]i64 =
+  map2 (\src tgt ->
+    let src_partition = if src >= 0 && src < i64.i32 (length node_partitions) then node_partitions[src] else 0i64
+    let tgt_partition = if tgt >= 0 && tgt < i64.i32 (length node_partitions) then node_partitions[tgt] else 0i64
+    in i64.min src_partition tgt_partition
+  ) edge_sources edge_targets
+
+let rgpu_count_cross_partition_edges [num_edges] (edge_sources: [num_edges]i64) (edge_targets: [num_edges]i64) (node_partitions: []i64): i64 =
+  reduce (+) 0i64 (map2 (\src tgt ->
+    let src_p = if src >= 0 && src < i64.i32 (length node_partitions) then node_partitions[src] else -1i64
+    let tgt_p = if tgt >= 0 && tgt < i64.i32 (length node_partitions) then node_partitions[tgt] else -1i64
+    in if src_p != tgt_p then 1i64 else 0i64
+  ) edge_sources edge_targets)
+
+let rgpu_compute_partition_load [num_edges] (edge_sources: [num_edges]i64) (edge_targets: [num_edges]i64) (node_partitions: []i64) (num_cores: i64): [num_cores]i64 =
+  let edge_partitions = rgpu_distribute_edges edge_sources edge_targets node_partitions
+  in reduce_by_index (replicate num_cores 0i64) (+) 0i64 edge_partitions (replicate num_edges 1i64)
+
+let rgpu_noc_neighbors (core_id: i64) (grid_width: i64) (grid_height: i64): [4]i64 =
+  let x = core_id % grid_width
+  let y = core_id / grid_width
+  let left = if x > 0 then core_id - 1 else -1i64
+  let right = if x < grid_width - 1 then core_id + 1 else -1i64
+  let up = if y > 0 then core_id - grid_width else -1i64
+  let down = if y < grid_height - 1 then core_id + grid_width else -1i64
+  in [left, right, up, down]
+
+let rgpu_compute_core_position (core_id: i64) (grid_width: i64): (i64, i64) =
+  (core_id % grid_width, core_id / grid_width)
+
+let rgpu_core_id_from_position (x: i64) (y: i64) (grid_width: i64): i64 =
+  y * grid_width + x
+
+let rgpu_manhattan_distance (src_core: i64) (dst_core: i64) (grid_width: i64): i64 =
+  let (src_x, src_y) = rgpu_compute_core_position src_core grid_width
+  let (dst_x, dst_y) = rgpu_compute_core_position dst_core grid_width
+  in i64.abs (dst_x - src_x) + i64.abs (dst_y - src_y)
+
+let rgpu_message_latency (src_core: i64) (dst_core: i64) (grid_width: i64) (hop_latency: f32) (base_latency: f32): f32 =
+  let hops = rgpu_manhattan_distance src_core dst_core grid_width
+  in base_latency + f32.i64 hops * hop_latency
+
+entry rgpu_quality_to_weight (quality: i32): f32 = rgpu_edge_quality_to_weight quality
+entry rgpu_quality_to_weight_batch [n] (qualities: [n]i32): [n]f32 = rgpu_edge_quality_to_weight_batch qualities
+
+entry rgpu_propagate_edge_quality [n] (edge_sources: [n]i64) (edge_targets: [n]i64) (edge_qualities: [n]i32) (node_qualities: []i32) (iterations: i64): [n]i32 =
+  rgpu_propagate_quality edge_sources edge_targets edge_qualities node_qualities iterations
+
+entry rgpu_degree_sequence [num_nodes][num_edges] (edge_sources: [num_edges]i64) (edge_targets: [num_edges]i64): ([num_nodes]i64, [num_nodes]i64) =
+  rgpu_compute_degree_sequence edge_sources edge_targets
+
+entry rgpu_canonical_signature [num_nodes][num_edges] (edge_sources: [num_edges]i64) (edge_targets: [num_edges]i64) (edge_qualities: [num_edges]i32): u64 =
+  rgpu_canonical_form_signature edge_sources edge_targets edge_qualities
+
+entry rgpu_fractal_dim [num_nodes][num_edges] (node_hashes: [num_nodes]u64) (edge_sources: [num_edges]i64) (edge_targets: [num_edges]i64): f32 =
+  rgpu_compute_fractal_dimension node_hashes edge_sources edge_targets
+
+entry rgpu_update_weights [n] (weights: [n]f32) (feedback: [n]f32) (learning_rate: f32): [n]f32 =
+  rgpu_update_edge_weights weights feedback learning_rate
+
+entry rgpu_adaptive_weights [n] (base_weights: [n]f32) (temporal: [n]f32) (spatial: [n]f32) (semantic: [n]f32): [n]f32 =
+  rgpu_adaptive_weight base_weights temporal spatial semantic
+
+entry rgpu_propagate_edge_weights [num_nodes][num_edges] (edge_weights: [num_edges]f32) (edge_sources: [num_edges]i64) (edge_targets: [num_edges]i64) (source_node: i64) (iterations: i64) (decay: f32): [num_edges]f32 =
+  rgpu_propagate_weights edge_weights edge_sources edge_targets source_node iterations decay
+
+entry rgpu_compute_xy_route (src_x: i64) (src_y: i64) (dst_x: i64) (dst_y: i64) (grid_width: i64): (i64, []i64) =
+  rgpu_xy_route src_x src_y dst_x dst_y grid_width
+
+entry rgpu_compute_route_cost (src_x: i64) (src_y: i64) (dst_x: i64) (dst_y: i64) (hop_cost: f32) (congestion: f32): f32 =
+  rgpu_route_cost src_x src_y dst_x dst_y hop_cost congestion
+
+entry rgpu_compute_route_cost_batch [n] (src_xs: [n]i64) (src_ys: [n]i64) (dst_xs: [n]i64) (dst_ys: [n]i64) (hop_cost: f32) (congestion: f32): [n]f32 =
+  rgpu_route_cost_batch src_xs src_ys dst_xs dst_ys hop_cost congestion
+
+entry rgpu_load_balance [num_cores] (loads: [num_cores]f32): [num_cores]f32 =
+  rgpu_balance_load loads
+
+entry rgpu_core_utilization [n] (active: [n]i64) (idle: [n]i64): [n]f32 =
+  rgpu_compute_core_utilization active idle
+
+entry rgpu_gate_core_check (utilization: f32) (threshold: f32) (current_power: f32) (budget: f32): bool =
+  rgpu_should_gate_core utilization threshold current_power budget
+
+entry rgpu_gate_core_check_batch [n] (utilizations: [n]f32) (threshold: f32) (current_power: f32) (budget: f32): [n]bool =
+  rgpu_should_gate_core_batch utilizations threshold current_power budget
+
+entry rgpu_power_check [n] (core_powers: [n]f32) (budget: f32): (bool, f32, f32) =
+  rgpu_power_budget_check core_powers budget
+
+entry rgpu_sparsity [n] (workloads: [n]f32) (threshold: f32): [n]bool =
+  rgpu_sparsity_mask workloads threshold
+
+entry rgpu_compute_energy_savings [n] (workloads: [n]f32) (threshold: f32) (idle_power: f32) (active_power: f32): f32 =
+  rgpu_energy_savings workloads threshold idle_power active_power
+
+entry rgpu_sparsity_ratio [n] (workloads: [n]f32) (threshold: f32): f32 =
+  rgpu_compute_sparsity_ratio workloads threshold
+
+entry rgpu_quantum_corr (re1: f32) (im1: f32) (re2: f32) (im2: f32): (f32, f32) =
+  let result = rgpu_quantum_correlation {re=re1, im=im1} {re=re2, im=im2}
+  in (result.re, result.im)
+
+entry rgpu_quantum_corr_batch [n] (re1: [n]f32) (im1: [n]f32) (re2: [n]f32) (im2: [n]f32): ([n]f32, [n]f32) =
+  let states1 = map2 (\r i -> {re=r, im=i}) re1 im1
+  let states2 = map2 (\r i -> {re=r, im=i}) re2 im2
+  let results = rgpu_quantum_correlation_batch states1 states2
+  in (map (.re) results, map (.im) results)
+
+entry rgpu_entangle (re1: f32) (im1: f32) (re2: f32) (im2: f32): (f32, f32) =
+  let result = rgpu_entangle_states {re=re1, im=im1} {re=re2, im=im2}
+  in (result.re, result.im)
+
+entry rgpu_entangle_batch [n] (re1: [n]f32) (im1: [n]f32) (re2: [n]f32) (im2: [n]f32): ([n]f32, [n]f32) =
+  let states1 = map2 (\r i -> {re=r, im=i}) re1 im1
+  let states2 = map2 (\r i -> {re=r, im=i}) re2 im2
+  let results = rgpu_entangle_states_batch states1 states2
+  in (map (.re) results, map (.im) results)
+
+entry rgpu_measure_prob (re: f32) (im: f32): f32 =
+  rgpu_measure_probability {re=re, im=im}
+
+entry rgpu_measure_prob_batch [n] (re: [n]f32) (im: [n]f32): [n]f32 =
+  rgpu_measure_probability_batch (map2 (\r i -> {re=r, im=i}) re im)
+
+entry rgpu_hadamard (re: f32) (im: f32): (f32, f32) =
+  let result = rgpu_hadamard_transform {re=re, im=im}
+  in (result.re, result.im)
+
+entry rgpu_hadamard_batch [n] (re: [n]f32) (im: [n]f32): ([n]f32, [n]f32) =
+  let results = rgpu_hadamard_transform_batch (map2 (\r i -> {re=r, im=i}) re im)
+  in (map (.re) results, map (.im) results)
+
+entry rgpu_phase (re: f32) (im: f32) (theta: f32): (f32, f32) =
+  let result = rgpu_phase_shift {re=re, im=im} theta
+  in (result.re, result.im)
+
+entry rgpu_phase_batch [n] (re: [n]f32) (im: [n]f32) (thetas: [n]f32): ([n]f32, [n]f32) =
+  let results = rgpu_phase_shift_batch (map2 (\r i -> {re=r, im=i}) re im) thetas
+  in (map (.re) results, map (.im) results)
+
+entry rgpu_partition [num_nodes] (num_cores: i64): [num_nodes]i64 =
+  rgpu_partition_nodes num_cores
+
+entry rgpu_partition_bounds [num_nodes] (num_cores: i64): [num_cores + 1]i64 =
+  rgpu_compute_partition_boundaries num_cores
+
+entry rgpu_edge_distribution [num_edges] (edge_sources: [num_edges]i64) (edge_targets: [num_edges]i64) (node_partitions: []i64): [num_edges]i64 =
+  rgpu_distribute_edges edge_sources edge_targets node_partitions
+
+entry rgpu_cross_partition_edges [num_edges] (edge_sources: [num_edges]i64) (edge_targets: [num_edges]i64) (node_partitions: []i64): i64 =
+  rgpu_count_cross_partition_edges edge_sources edge_targets node_partitions
+
+entry rgpu_partition_loads [num_edges] (edge_sources: [num_edges]i64) (edge_targets: [num_edges]i64) (node_partitions: []i64) (num_cores: i64): [num_cores]i64 =
+  rgpu_compute_partition_load edge_sources edge_targets node_partitions num_cores
+
+entry rgpu_core_neighbors (core_id: i64) (grid_width: i64) (grid_height: i64): [4]i64 =
+  rgpu_noc_neighbors core_id grid_width grid_height
+
+entry rgpu_core_position (core_id: i64) (grid_width: i64): (i64, i64) =
+  rgpu_compute_core_position core_id grid_width
+
+entry rgpu_core_from_pos (x: i64) (y: i64) (grid_width: i64): i64 =
+  rgpu_core_id_from_position x y grid_width
+
+entry rgpu_distance (src: i64) (dst: i64) (grid_width: i64): i64 =
+  rgpu_manhattan_distance src dst grid_width
+
+entry rgpu_latency (src: i64) (dst: i64) (grid_width: i64) (hop_lat: f32) (base_lat: f32): f32 =
+  rgpu_message_latency src dst grid_width hop_lat base_lat
+
+entry rgpu_fractal_xform (re: f32) (im: f32) (depth: i64): (f32, f32) =
+  let result = rgpu_fractal_transform {re=re, im=im} depth
+  in (result.re, result.im)
+
+entry rgpu_rel_and (re1: f32) (im1: f32) (re2: f32) (im2: f32): (f32, f32) =
+  let result = rgpu_relational_and {re=re1, im=im1} {re=re2, im=im2}
+  in (result.re, result.im)
+
+entry rgpu_rel_or (re1: f32) (im1: f32) (re2: f32) (im2: f32): (f32, f32) =
+  let result = rgpu_relational_or {re=re1, im=im1} {re=re2, im=im2}
+  in (result.re, result.im)
+
+entry rgpu_rel_xor (re1: f32) (im1: f32) (re2: f32) (im2: f32): (f32, f32) =
+  let result = rgpu_relational_xor {re=re1, im=im1} {re=re2, im=im2}
+  in (result.re, result.im)
+
+========================================
+FILE: src/hw/accel/main.fut
+========================================
+
+type f16 = f16
+
+entry rsf_spectral_transform [n][d] (input: [n][d]f16) (weights_s: [d][d]f16) : *[n][d]f16 =
+  map (\row ->
+    map (\j ->
+      f16.sum (map2 (\x w -> x f16.* w) row weights_s[j])
+    ) (iota d)
+  ) input
+
+entry rsf_temporal_transform [n][d] (input: [n][d]f16) (weights_t: [d][d]f16) : *[n][d]f16 =
+  map (\row ->
+    map (\j ->
+      f16.sum (map2 (\x w -> x f16.* w) row weights_t[j])
+    ) (iota d)
+  ) input
+
+entry relu [n][d] (input: [n][d]f16) : *[n][d]f16 =
+  map (map (\x -> f16.max x (f16.i32 0))) input
+
+entry layer_norm [n][d] (input: [n][d]f16) : *[n][d]f16 =
+  let epsilon = f16.f32 1e-5
+  in map (\row ->
+    let mean = (f16.sum row) f16./ (f16.i64 d)
+    let variance = (f16.sum (map (\x -> (x f16.- mean) f16.* (x f16.- mean)) row)) f16./ (f16.i64 d)
+    let std_dev = f16.sqrt (variance f16.+ epsilon)
+    in map (\x -> (x f16.- mean) f16./ std_dev) row
+  ) input
+
+entry rsf_forward [n][d] (input: [n][d]f16) (weights_s: [d][d]f16) (weights_t: [d][d]f16) : *[n][d]f16 =
+  let after_spectral = rsf_spectral_transform input weights_s
+  let after_relu1 = relu after_spectral
+  let after_temporal = rsf_temporal_transform after_relu1 weights_t
+  let after_relu2 = relu after_temporal
+  in layer_norm after_relu2
+
+entry rsf_grad_spectral [n][d] (input: [n][d]f16) (grad_output: [n][d]f16) : *[d][d]f16 =
+  let grad_weights = replicate d (replicate d (f16.i32 0))
+  in loop grad_weights for i < n do
+       loop grad_weights for j < d do
+         loop grad_weights for k < d do
+           let update = input[i,k] f16.* grad_output[i,j]
+           let grad_weights[j,k] = grad_weights[j,k] f16.+ update
+           in grad_weights
+
+entry rsf_grad_temporal [n][d] (input: [n][d]f16) (grad_output: [n][d]f16) : *[d][d]f16 =
+  let grad_weights = replicate d (replicate d (f16.i32 0))
+  in loop grad_weights for i < n do
+       loop grad_weights for j < d do
+         loop grad_weights for k < d do
+           let update = input[i,k] f16.* grad_output[i,j]
+           let grad_weights[j,k] = grad_weights[j,k] f16.+ update
+           in grad_weights
+
+entry sfd_update [d] (weights: *[d][d]f16) (gradients: [d][d]f16) (learning_rate: f16) (momentum: f16) (velocity: *[d][d]f16) : (*[d][d]f16, *[d][d]f16) =
+  let new_velocity = map2 (map2 (\v g -> momentum f16.* v f16.+ learning_rate f16.* g)) velocity gradients
+  let new_weights = map2 (map2 (\w v -> w f16.- v)) weights new_velocity
+  in (new_weights, new_velocity)
+
+entry compute_loss [n][d] (output: [n][d]f16) (target: [n][d]f16) : f16 =
+  let squared_diff = map2 (map2 (\o t -> (o f16.- t) f16.* (o f16.- t))) output target
+  let total = f16.sum (flatten squared_diff)
+  let count = f16.i64 (n * d)
+  in total f16./ count
+
+entry accumulate_gradients [d] (grad1: *[d][d]f16) (grad2: [d][d]f16) : *[d][d]f16 =
+  map2 (map2 (f16.+)) grad1 grad2
+
+entry batch_forward [batch_size][seq_len][d] (inputs: [batch_size][seq_len][d]f16) (weights_s: [d][d]f16) (weights_t: [d][d]f16) : *[batch_size][seq_len][d]f16 =
+  map (\sample -> rsf_forward sample weights_s weights_t) inputs
+
+entry batch_gradients [batch_size][seq_len][d] (inputs: [batch_size][seq_len][d]f16) (grad_outputs: [batch_size][seq_len][d]f16) : (*[d][d]f16, *[d][d]f16) =
+  let grad_s_list = map2 rsf_grad_spectral inputs grad_outputs
+  let grad_t_list = map2 rsf_grad_temporal inputs grad_outputs
+  let grad_s_total = reduce (map2 (map2 (f16.+))) (replicate d (replicate d (f16.i32 0))) grad_s_list
+  let grad_t_total = reduce (map2 (map2 (f16.+))) (replicate d (replicate d (f16.i32 0))) grad_t_list
+  in (grad_s_total, grad_t_total)
+
+entry xavier_fill_inplace [d] (weights: *[d][d]f16) (seed: i32) : *[d][d]f16 =
+  let scale = f16.sqrt (f16.f32 2.0 f16./ f16.i64 d)
+  in map (\i ->
+    map (\j ->
+      let hash = (seed + i32.i64 i * 73856093 + i32.i64 j * 19349663) % 1000000
+      let normalized = (f16.i32 hash) f16./ (f16.i32 1000000) f16.- f16.f32 0.5
+      in normalized f16.* scale
+    ) (iota d)
+  ) (iota d)
+
+entry batch_compute_loss [batch_size][seq_len][d] (outputs: [batch_size][seq_len][d]f16) (targets: [batch_size][seq_len][d]f16) : f16 =
+  let squared_diff = map2 (map2 (map2 (\o t -> (o f16.- t) f16.* (o f16.- t)))) outputs targets
+  let total = f16.sum (flatten (flatten squared_diff))
+  let count = f16.i64 (batch_size * seq_len * d)
+  in total f16./ count
+
+entry scale_weights_inplace [d] (weights: *[d][d]f16) (scale_factor: f16) : *[d][d]f16 =
+  map (map (\w -> w f16./ scale_factor)) weights
+
+entry training_step [batch_size][seq_len][d] 
+  (inputs: [batch_size][seq_len][d]f16)
+  (targets: [batch_size][seq_len][d]f16)
+  (weights_s: *[d][d]f16)
+  (weights_t: *[d][d]f16)
+  (velocity_s: *[d][d]f16)
+  (velocity_t: *[d][d]f16)
+  (learning_rate: f16)
+  (momentum: f16) : (*[d][d]f16, *[d][d]f16, *[d][d]f16, *[d][d]f16, f16) =
+
+  let outputs = batch_forward inputs weights_s weights_t
+  let loss = batch_compute_loss outputs targets
+  let grad_outputs = map2 (map2 (map2 (\o t -> (f16.f32 2.0) f16.* (o f16.- t)))) outputs targets
+  let (grad_s, grad_t) = batch_gradients inputs grad_outputs
+  let (new_weights_s, new_velocity_s) = sfd_update weights_s grad_s learning_rate momentum velocity_s
+  let (new_weights_t, new_velocity_t) = sfd_update weights_t grad_t learning_rate momentum velocity_t
+
+  in (new_weights_s, new_weights_t, new_velocity_s, new_velocity_t, loss)
+
+========================================
+FILE: src/hw/rtl/MemoryArbiter.hs
+========================================
+
+{-# LANGUAGE DataKinds #-}
+{-# LANGUAGE TypeFamilies #-}
+{-# LANGUAGE TypeOperators #-}
+{-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE NoImplicitPrelude #-}
+
+module MemoryArbiter where
+
+import Clash.Prelude
+
+newtype Addr32 = Addr32 { unAddr32 :: Unsigned 32 }
+    deriving (Generic, NFDataX, Eq, Ord)
+
+newtype Data64 = Data64 { unData64 :: Unsigned 64 }
+    deriving (Generic, NFDataX, Eq, Ord)
+
+newtype ClientID4 = ClientID4 { unClientID4 :: Unsigned 4 }
+    deriving (Generic, NFDataX, Eq, Ord)
+
+type NumClients = 4
+type ServiceCycles = 4
+
+data MemRequest = MemRequest
+    { reqAddr :: Addr32
+    , reqWrite :: Bool
+    , reqData :: Data64
+    , reqClient :: ClientID4
+    } deriving (Generic, NFDataX, Eq)
+
+data MemResponse = MemResponse
+    { respData :: Data64
+    , respClient :: ClientID4
+    , respValid :: Bool
+    } deriving (Generic, NFDataX, Eq)
+
+data ArbiterState
+    = ArbIdle
+    | ArbServing ClientID4 (Unsigned 8)
+    deriving (Generic, NFDataX, Eq)
+
+mkMemRequest :: Unsigned 32 -> Bool -> Unsigned 64 -> Unsigned 4 -> MemRequest
+mkMemRequest a w d c = MemRequest (Addr32 a) w (Data64 d) (ClientID4 c)
+
+mkMemResponse :: Unsigned 64 -> Unsigned 4 -> Bool -> MemResponse
+mkMemResponse d c v = MemResponse (Data64 d) (ClientID4 c) v
+
+memoryArbiter
+    :: HiddenClockResetEnable dom
+    => Vec NumClients (Signal dom (Maybe MemRequest))
+    -> Signal dom (Maybe MemResponse)
+    -> (Signal dom (Maybe MemRequest), Vec NumClients (Signal dom (Maybe MemResponse)))
+memoryArbiter clientReqs memResp = (memReqOut, clientResps)
+  where
+    (memReqOut, _grantVec) = unbundle $ mealy arbiterT (ArbIdle, 0) (bundle clientReqs)
+    clientResps = map (\i -> fmap (filterResp (ClientID4 i)) memResp) (iterateI (+1) 0)
+
+filterResp :: ClientID4 -> MemResponse -> Maybe MemResponse
+filterResp cid resp
+    | respClient resp == cid && respValid resp = Just resp
+    | otherwise = Nothing
+
+arbiterT
+    :: (ArbiterState, Unsigned 8)
+    -> Vec NumClients (Maybe MemRequest)
+    -> ((ArbiterState, Unsigned 8), (Maybe MemRequest, Vec NumClients Bool))
+arbiterT (ArbIdle, counter) reqs = case findIndex isJust reqs of
+    Just idx ->
+        let clientId = ClientID4 (resize (pack idx))
+            grant = map (\i -> i == idx) (iterateI (+1) 0)
+        in ((ArbServing clientId 0, counter + 1), (reqs !! idx, grant))
+    Nothing -> ((ArbIdle, counter), (Nothing, repeat False))
+
+arbiterT (ArbServing client cycles, counter) _reqs
+    | cycles < fromInteger (natVal (Proxy :: Proxy ServiceCycles)) - 1 =
+        ((ArbServing client (cycles + 1), counter), (Nothing, repeat False))
+    | otherwise = ((ArbIdle, counter), (Nothing, repeat False))
+
+topEntity
+    :: Clock System
+    -> Reset System
+    -> Enable System
+    -> Vec NumClients (Signal System (Maybe MemRequest))
+    -> Signal System (Maybe MemResponse)
+    -> (Signal System (Maybe MemRequest), Vec NumClients (Signal System (Maybe MemResponse)))
+topEntity = exposeClockResetEnable memoryArbiter
+
+testInput :: Vec NumClients (Signal System (Maybe MemRequest))
+testInput =
+    ( pure (Just (mkMemRequest 0x1000 False 0 0))
+    :> pure (Just (mkMemRequest 0x2000 True 0xDEADBEEF 1))
+    :> pure Nothing
+    :> pure Nothing
+    :> Nil
+    )
+
+
+========================================
+FILE: src/hw/rtl/RankerCore.hs
+========================================
+
+{-# LANGUAGE DataKinds #-}
+{-# LANGUAGE TypeFamilies #-}
+{-# LANGUAGE TypeOperators #-}
+{-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE NoImplicitPrelude #-}
+
+module RankerCore where
+
+import Clash.Prelude
+
+newtype Score32 = Score32 { unScore32 :: Unsigned 32 }
+    deriving (Generic, NFDataX, Eq, Ord)
+
+newtype SegmentID64 = SegmentID64 { unSegmentID64 :: Unsigned 64 }
+    deriving (Generic, NFDataX, Eq, Ord)
+
+newtype Position64 = Position64 { unPosition64 :: Unsigned 64 }
+    deriving (Generic, NFDataX, Eq, Ord)
+
+newtype QueryHash64 = QueryHash64 { unQueryHash64 :: Unsigned 64 }
+    deriving (Generic, NFDataX, Eq, Ord)
+
+data RankRequest = RankRequest
+    { queryHash :: QueryHash64
+    , segmentID :: SegmentID64
+    , segmentPos :: Position64
+    , baseScore :: Score32
+    } deriving (Generic, NFDataX, Eq)
+
+data RankResult = RankResult
+    { resultID :: SegmentID64
+    , finalScore :: Score32
+    , rank :: Unsigned 16
+    } deriving (Generic, NFDataX, Eq)
+
+data RankerState = RankerState
+    { stateCounter :: Unsigned 16
+    , lastScore :: Score32
+    , lastQuery :: Maybe QueryHash64
+    } deriving (Generic, NFDataX, Eq)
+
+initialState :: RankerState
+initialState = RankerState 0 (Score32 0) Nothing
+
+positionBiasScale :: Unsigned 32
+positionBiasScale = 1000
+
+safeDiv :: Unsigned 32 -> Unsigned 32 -> Unsigned 32
+safeDiv _ 0 = 0
+safeDiv a b = a `div` b
+
+computePositionBias :: Position64 -> Score32
+computePositionBias pos = Score32 $ safeDiv positionBiasScale (resize (unPosition64 pos) + 1)
+
+computeFinalScore :: Score32 -> Score32 -> Score32
+computeFinalScore (Score32 base) (Score32 bias) = Score32 (base + bias)
+
+mkRankRequest :: Unsigned 64 -> Unsigned 64 -> Unsigned 64 -> Unsigned 32 -> RankRequest
+mkRankRequest qh sid pos base = RankRequest
+    (QueryHash64 qh)
+    (SegmentID64 sid)
+    (Position64 pos)
+    (Score32 base)
+
+rankerCore
+    :: HiddenClockResetEnable dom
+    => Signal dom (Maybe RankRequest)
+    -> Signal dom (Maybe RankResult)
+rankerCore = mealy rankerT initialState
+
+rankerT
+    :: RankerState
+    -> Maybe RankRequest
+    -> (RankerState, Maybe RankResult)
+rankerT state Nothing = (state, Nothing)
+rankerT state (Just req) = (newState, Just result)
+  where
+    newCounter = case lastQuery state of
+        Just prevQuery | prevQuery == queryHash req -> stateCounter state + 1
+        _ -> 1
+
+    bias = computePositionBias (segmentPos req)
+    final = computeFinalScore (baseScore req) bias
+
+    result = RankResult (segmentID req) final newCounter
+
+    newState = RankerState newCounter final (Just (queryHash req))
+
+topEntity
+    :: Clock System
+    -> Reset System
+    -> Enable System
+    -> Signal System (Maybe RankRequest)
+    -> Signal System (Maybe RankResult)
+topEntity = exposeClockResetEnable rankerCore
+
+testRankRequest :: RankRequest
+testRankRequest = mkRankRequest 0x123456789ABCDEF0 0xFEDCBA9876543210 10 1000
+
+simulateRanker :: Maybe RankRequest -> (Unsigned 16, Score32)
+simulateRanker Nothing = (0, Score32 0)
+simulateRanker (Just req) =
+    let bias = computePositionBias (segmentPos req)
+        final = computeFinalScore (baseScore req) bias
+    in (1, final)
+
+
+========================================
+FILE: src/hw/rtl/SSISearch.hs
+========================================
+
+{-# LANGUAGE DataKinds #-}
+{-# LANGUAGE TypeFamilies #-}
+{-# LANGUAGE TypeOperators #-}
+{-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE KindSignatures #-}
+{-# LANGUAGE FlexibleContexts #-}
+{-# LANGUAGE NoImplicitPrelude #-}
+
+module SSISearch where
+
+import Clash.Prelude
+import GHC.TypeLits
+
+newtype HashKey64 = HashKey64 { unHashKey64 :: Unsigned 64 }
+    deriving (Generic, NFDataX, Eq, Ord)
+
+newtype NodeAddr32 = NodeAddr32 { unNodeAddr32 :: Unsigned 32 }
+    deriving (Generic, NFDataX, Eq, Ord)
+
+data SearchRequest = SearchRequest
+    { searchKey :: HashKey64
+    , rootAddr :: NodeAddr32
+    } deriving (Generic, NFDataX, Eq)
+
+data SearchResult = SearchResult
+    { foundAddr :: NodeAddr32
+    , found :: Bool
+    , depth :: Unsigned 8
+    } deriving (Generic, NFDataX, Eq)
+
+data TreeNode = TreeNode
+    { nodeKey :: HashKey64
+    , leftChild :: NodeAddr32
+    , rightChild :: NodeAddr32
+    , isValid :: Bool
+    } deriving (Generic, NFDataX, Eq)
+
+data SearchState
+    = Idle
+    | Fetching NodeAddr32 (Unsigned 8)
+    | Comparing NodeAddr32 (Unsigned 8) TreeNode
+    deriving (Generic, NFDataX, Eq)
+
+type MaxSearchDepthConfig = 64
+
+maxSearchDepthVal :: Unsigned 8
+maxSearchDepthVal = fromInteger (natVal (Proxy :: Proxy MaxSearchDepthConfig))
+
+nullAddr :: NodeAddr32
+nullAddr = NodeAddr32 0
+
+mkSearchRequest :: Unsigned 64 -> Unsigned 32 -> SearchRequest
+mkSearchRequest k r = SearchRequest (HashKey64 k) (NodeAddr32 r)
+
+mkTreeNode :: Unsigned 64 -> Unsigned 32 -> Unsigned 32 -> Bool -> TreeNode
+mkTreeNode k l r v = TreeNode (HashKey64 k) (NodeAddr32 l) (NodeAddr32 r) v
+
+ssiSearch
+    :: HiddenClockResetEnable dom
+    => Signal dom (Maybe SearchRequest)
+    -> Signal dom (Maybe TreeNode)
+    -> (Signal dom (Maybe NodeAddr32), Signal dom (Maybe SearchResult))
+ssiSearch reqIn nodeIn = (memReq, resultOut)
+  where
+    (memReq, resultOut) = unbundle $ mealy ssiSearchT Idle (bundle (reqIn, nodeIn))
+
+ssiSearchT
+    :: SearchState
+    -> (Maybe SearchRequest, Maybe TreeNode)
+    -> (SearchState, (Maybe NodeAddr32, Maybe SearchResult))
+ssiSearchT Idle (Just req, _) =
+    (Fetching (rootAddr req) 0, (Just (rootAddr req), Nothing))
+ssiSearchT Idle _ = (Idle, (Nothing, Nothing))
+
+ssiSearchT (Fetching addr currentDepth) (mReq, Just node)
+    | currentDepth >= maxSearchDepthVal = (Idle, (Nothing, Just depthExceeded))
+    | not (isValid node) = (Idle, (Nothing, Just notFound))
+    | otherwise = case mReq of
+        Just req -> checkNode req addr (currentDepth + 1) node
+        Nothing -> (Comparing addr (currentDepth + 1) node, (Nothing, Nothing))
+  where
+    notFound = SearchResult nullAddr False currentDepth
+    depthExceeded = SearchResult nullAddr False maxSearchDepthVal
+ssiSearchT (Fetching addr currentDepth) _ = (Fetching addr currentDepth, (Nothing, Nothing))
+
+ssiSearchT (Comparing addr currentDepth node) (Just req, _) =
+    checkNode req addr currentDepth node
+ssiSearchT (Comparing addr currentDepth node) _ = (Comparing addr currentDepth node, (Nothing, Nothing))
+
+checkNode :: SearchRequest -> NodeAddr32 -> Unsigned 8 -> TreeNode -> (SearchState, (Maybe NodeAddr32, Maybe SearchResult))
+checkNode req addr currentDepth node
+    | currentDepth >= maxSearchDepthVal = (Idle, (Nothing, Just depthExceeded))
+    | unHashKey64 (searchKey req) == unHashKey64 (nodeKey node) = (Idle, (Nothing, Just foundResult))
+    | unHashKey64 (searchKey req) < unHashKey64 (nodeKey node) && leftChild node /= nullAddr =
+        (Fetching (leftChild node) currentDepth, (Just (leftChild node), Nothing))
+    | unHashKey64 (searchKey req) > unHashKey64 (nodeKey node) && rightChild node /= nullAddr =
+        (Fetching (rightChild node) currentDepth, (Just (rightChild node), Nothing))
+    | otherwise = (Idle, (Nothing, Just notFound))
+  where
+    foundResult = SearchResult addr True currentDepth
+    notFound = SearchResult nullAddr False currentDepth
+    depthExceeded = SearchResult nullAddr False maxSearchDepthVal
+
+topEntity
+    :: Clock System
+    -> Reset System
+    -> Enable System
+    -> Signal System (Maybe SearchRequest)
+    -> Signal System (Maybe TreeNode)
+    -> (Signal System (Maybe NodeAddr32), Signal System (Maybe SearchResult))
+topEntity = exposeClockResetEnable ssiSearch
+
+testSearchRequest :: SearchRequest
+testSearchRequest = mkSearchRequest 0x123456 0x1000
+
+testTreeNode :: TreeNode
+testTreeNode = mkTreeNode 0x123456 0x2000 0x3000 True
+
+simulateSearch :: Maybe SearchRequest -> Maybe TreeNode -> (SearchState, Maybe SearchResult)
+simulateSearch Nothing _ = (Idle, Nothing)
+simulateSearch (Just req) Nothing = (Fetching (rootAddr req) 0, Nothing)
+simulateSearch (Just req) (Just node)
+    | not (isValid node) = (Idle, Just notFound)
+    | unHashKey64 (searchKey req) == unHashKey64 (nodeKey node) = (Idle, Just foundRes)
+    | unHashKey64 (searchKey req) < unHashKey64 (nodeKey node) = (Fetching (leftChild node) 1, Nothing)
+    | otherwise = (Fetching (rightChild node) 1, Nothing)
+  where
+    notFound = SearchResult nullAddr False 0
+    foundRes = SearchResult (rootAddr req) True 1
+
+
