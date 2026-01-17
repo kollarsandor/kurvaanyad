@@ -1,0 +1,1242 @@
+========================================
+FILE: hw/asic/floorplan.tcl
+========================================
+
+
+set DESIGN_NAME "top_level"
+set ICC_OUTPUT_DIR "./icc_output"
+set NETLIST_DIR "./output"
+
+file mkdir $ICC_OUTPUT_DIR
+
+set TECH_FILE "/usr/local/synopsys/pdk/tsmc28/tech/tech.tf"
+set REF_LIBS "/usr/local/synopsys/pdk/tsmc28/std_cells/mw_lib"
+set SDC_FILE "${NETLIST_DIR}/${DESIGN_NAME}.sdc"
+
+create_lib -technology $TECH_FILE -ref_libs $REF_LIBS ${ICC_OUTPUT_DIR}/${DESIGN_NAME}.lib
+open_lib ${ICC_OUTPUT_DIR}/${DESIGN_NAME}.lib
+
+create_block -name ${DESIGN_NAME}
+read_verilog ${NETLIST_DIR}/${DESIGN_NAME}_synth.v
+link_block
+read_sdc $SDC_FILE
+
+set_tlu_plus_files -max_tluplus /usr/local/synopsys/pdk/tsmc28/captable/max.tluplus -min_tluplus /usr/local/synopsys/pdk/tsmc28/captable/min.tluplus -tech2itf_map /usr/local/synopsys/pdk/tsmc28/captable/tech2itf.map
+
+initialize_floorplan -die_size {0 0 5000 5000} -core_offset {100 100 100 100} -row_core_ratio 0.70 -flip_first_row true
+
+set VDD_NET "VDD"
+set VSS_NET "VSS"
+
+create_supply_net $VDD_NET -reuse
+create_supply_net $VSS_NET -reuse
+
+create_pg_ring_pattern ring_pat -horizontal_layer METAL6 -horizontal_width 10.0 -horizontal_spacing 5.0 -vertical_layer METAL5 -vertical_width 10.0 -vertical_spacing 5.0
+set_pg_strategy ring_strat -pattern {{name ring_pat} {nets {VDD VSS}}} -core
+
+create_pg_strap_pattern strap_v -layer METAL5 -direction vertical -width 4.0 -spacing 30.0 -pitch 120.0 -nets {VDD VSS}
+create_pg_strap_pattern strap_h -layer METAL6 -direction horizontal -width 4.0 -spacing 30.0 -pitch 120.0 -nets {VDD VSS}
+
+set_pg_strategy vstrap_strat -pattern {{name strap_v} {nets {VDD VSS}}} -core
+set_pg_strategy hstrap_strat -pattern {{name strap_h} {nets {VDD VSS}}} -core
+
+create_pg_mesh_pattern mesh_pat -layers { {horizontal_layer METAL6 width 6.0 spacing 20.0 pitch 100.0} {vertical_layer METAL5 width 6.0 spacing 20.0 pitch 100.0} }
+set_pg_strategy mesh_strat -pattern {{name mesh_pat} {nets {VDD VSS}}} -core
+
+compile_pg -strategies {ring_strat vstrap_strat hstrap_strat mesh_strat}
+
+connect_pg_nets -automatic
+preroute_standard_cells -connect horizontal -port_filter_mode off
+
+set MACROS [get_cells -hierarchical -filter "is_hard_macro==true"]
+if {[sizeof_collection $MACROS] > 0} {
+    foreach_in_collection macro $MACROS {
+        create_keepout_margin -type hard -outer {30 30 30 30} $macro
+    }
+}
+
+remove_individual_pin_constraints -ports [get_ports *]
+
+set_individual_pin_constraints -ports [get_ports {axi_aw* axi_w* axi_b*}] -side bottom -allowed_layers {METAL5 METAL6} -pin_spacing 6.0
+set_individual_pin_constraints -ports [get_ports {axi_ar* axi_r*}] -side right -allowed_layers {METAL5 METAL6} -pin_spacing 6.0
+set_individual_pin_constraints -ports [get_ports {mem_*}] -side left -allowed_layers {METAL5 METAL6} -pin_spacing 6.0
+set_individual_pin_constraints -ports [get_ports {led_* irq_out}] -side top -allowed_layers {METAL5 METAL6} -pin_spacing 6.0
+
+if {[get_ports clk -quiet] != ""} {
+    set_individual_pin_constraints -ports [get_ports clk] -side left -offset_from_die_edge 2500.0 -allowed_layers {METAL6}
+}
+
+if {[get_ports rst_n -quiet] != ""} {
+    set_individual_pin_constraints -ports [get_ports rst_n] -side left -offset_from_die_edge 2550.0 -allowed_layers {METAL6}
+}
+
+place_pins -effort high
+
+set_app_options -name place.coarse.congestion_driven -value true
+create_placement -timing_driven -effort high
+
+route_zrt_global -effort high
+
+report_congestion -gr > ${ICC_OUTPUT_DIR}/congestion_global.rpt
+
+update_timing -full
+report_timing -path_type full_clock_expanded -max_paths 20 -delay_type max > ${ICC_OUTPUT_DIR}/timing_setup.rpt
+report_timing -path_type full_clock_expanded -max_paths 20 -delay_type min > ${ICC_OUTPUT_DIR}/timing_hold.rpt
+report_constraints -all_violators > ${ICC_OUTPUT_DIR}/constraints_violators.rpt
+
+verify_pg_nets
+check_pg_connectivity
+check_pg_missing_vias
+
+report_design > ${ICC_OUTPUT_DIR}/design.rpt
+report_utilization -hierarchy > ${ICC_OUTPUT_DIR}/utilization.rpt
+report_qor > ${ICC_OUTPUT_DIR}/qor.rpt
+report_power -hierarchy > ${ICC_OUTPUT_DIR}/power.rpt
+
+save_block -as ${DESIGN_NAME}_floorplan
+
+write_def -version 5.8 -rows -macros -pins -blockages -nets -specialnets ${ICC_OUTPUT_DIR}/${DESIGN_NAME}_floorplan.def
+write_verilog ${ICC_OUTPUT_DIR}/${DESIGN_NAME}_floorplan.v
+write_floorplan -create_terminal -placement {hard final} ${ICC_OUTPUT_DIR}/${DESIGN_NAME}_floorplan.tcl
+
+report_utilization
+
+
+========================================
+FILE: hw/asic/synthesis.tcl
+========================================
+
+
+set DESIGN_NAME "top_level"
+set CLK_PERIOD 10.0
+set CLK_PORT "clk"
+set RST_PORT "rst_n"
+set RTL_DIR "../fpga"
+set TECH_LIB_DIR "/usr/local/synopsys/pdk/tsmc28/std_cells/libs"
+set OUTPUT_DIR "./output"
+
+file mkdir $OUTPUT_DIR
+
+set_app_var sh_enable_page_mode false
+suppress_message LINT-1
+suppress_message LINT-28
+suppress_message LINT-29
+
+set target_library [list ${TECH_LIB_DIR}/slow.db ${TECH_LIB_DIR}/typical.db ${TECH_LIB_DIR}/fast.db]
+set link_library [list ${TECH_LIB_DIR}/slow.db ${TECH_LIB_DIR}/typical.db ${TECH_LIB_DIR}/fast.db ${TECH_LIB_DIR}/memory_compiler.db]
+set symbol_library [list ${TECH_LIB_DIR}/symbols.sdb]
+set mw_reference_library ${TECH_LIB_DIR}/mw_lib
+set mw_design_library ${OUTPUT_DIR}/mw_${DESIGN_NAME}
+
+read_verilog -rtl [list ${RTL_DIR}/MemoryArbiter.topEntity.v ${RTL_DIR}/SSISearch.topEntity.v ${RTL_DIR}/RankerCore.topEntity.v ${RTL_DIR}/top_level.v]
+
+current_design $DESIGN_NAME
+link
+elaborate $DESIGN_NAME
+current_design $DESIGN_NAME
+link
+
+check_design > ${OUTPUT_DIR}/check_design.rpt
+
+create_clock -name $CLK_PORT -period $CLK_PERIOD [get_ports $CLK_PORT]
+set_clock_uncertainty -setup 0.2 [get_clocks $CLK_PORT]
+set_clock_uncertainty -hold 0.1 [get_clocks $CLK_PORT]
+set_clock_transition 0.1 [get_clocks $CLK_PORT]
+set_clock_latency -source 0.5 [get_clocks $CLK_PORT]
+set_clock_latency 0.3 [get_clocks $CLK_PORT]
+
+set_input_delay -clock $CLK_PORT -max 2.0 [remove_from_collection [all_inputs] [get_ports $CLK_PORT]]
+set_input_delay -clock $CLK_PORT -min 0.5 [remove_from_collection [all_inputs] [get_ports $CLK_PORT]]
+set_output_delay -clock $CLK_PORT -max 2.0 [all_outputs]
+set_output_delay -clock $CLK_PORT -min 0.5 [all_outputs]
+
+set_input_delay 0 -clock $CLK_PORT [get_ports $RST_PORT]
+set_false_path -from [get_ports $RST_PORT]
+
+set_output_delay 0 -clock $CLK_PORT [get_ports led_*]
+set_output_delay 0 -clock $CLK_PORT [get_ports irq_out]
+set_false_path -to [get_ports led_*]
+set_false_path -to [get_ports irq_out]
+
+set_multicycle_path -setup 4 -from [get_pins MemoryArbiter_topEntity/*] -to [get_pins mem_*]
+set_multicycle_path -hold 3 -from [get_pins MemoryArbiter_topEntity/*] -to [get_pins mem_*]
+
+set_multicycle_path -setup 32 -from [get_pins SSISearch_topEntity/*] -to [get_pins mem_*]
+set_multicycle_path -hold 31 -from [get_pins SSISearch_topEntity/*] -to [get_pins mem_*]
+
+set_operating_conditions -max slow -max_library slow -min fast -min_library fast
+set_wire_load_model -name "estimated" -library typical
+set_wire_load_mode top
+
+set_driving_cell -lib_cell BUFX4 -library typical [remove_from_collection [all_inputs] [list [get_ports $CLK_PORT] [get_ports $RST_PORT]]]
+set_load 0.05 [all_outputs]
+
+set_max_transition 0.5 $DESIGN_NAME
+set_max_fanout 16 $DESIGN_NAME
+set_max_capacitance 0.5 [all_outputs]
+set_max_area 0
+
+compile_ultra -gate_clock -no_autoungroup
+
+set_clock_gating_style -sequential_cell latch -minimum_bitwidth 4 -control_point before
+compile_ultra -gate_clock -incremental
+
+set_dynamic_optimization true
+compile_ultra -incremental -only_design_rule
+
+report_timing -max_paths 10 -transition_time -nets -attributes > ${OUTPUT_DIR}/timing.rpt
+report_area -hierarchy > ${OUTPUT_DIR}/area.rpt
+report_power -hierarchy > ${OUTPUT_DIR}/power.rpt
+report_constraint -all_violators > ${OUTPUT_DIR}/constraints.rpt
+report_qor > ${OUTPUT_DIR}/qor.rpt
+report_resources > ${OUTPUT_DIR}/resources.rpt
+report_clock_gating -gated -ungated > ${OUTPUT_DIR}/clock_gating.rpt
+
+check_design > ${OUTPUT_DIR}/check_design_final.rpt
+
+change_names -rules verilog -hierarchy
+write -format verilog -hierarchy -output ${OUTPUT_DIR}/${DESIGN_NAME}_synth.v
+write -format ddc -hierarchy -output ${OUTPUT_DIR}/${DESIGN_NAME}.ddc
+write_sdc ${OUTPUT_DIR}/${DESIGN_NAME}.sdc
+write_sdf ${OUTPUT_DIR}/${DESIGN_NAME}.sdf
+write_script > ${OUTPUT_DIR}/${DESIGN_NAME}_constraints.tcl
+
+report_qor
+
+exit
+
+
+========================================
+FILE: hw/fpga/constraints.pcf
+========================================
+
+set_io clk J3
+create_clock -period 10 -name clk [get_ports clk]
+set_io rst_n K11
+set_io -pullup yes rst_n
+set_io axi_awaddr[0] A1
+set_io axi_awaddr[1] A2
+set_io axi_awaddr[2] A3
+set_io axi_awaddr[3] A4
+set_io axi_awaddr[4] A5
+set_io axi_awaddr[5] A6
+set_io axi_awaddr[6] A7
+set_io axi_awaddr[7] A8
+set_io axi_awaddr[8] A9
+set_io axi_awaddr[9] A10
+set_io axi_awaddr[10] A11
+set_io axi_awaddr[11] A12
+set_io axi_awaddr[12] A13
+set_io axi_awaddr[13] A14
+set_io axi_awaddr[14] A15
+set_io axi_awaddr[15] A16
+set_io axi_awvalid B1
+set_io axi_awready B2
+set_io axi_awprot[0] B3
+set_io axi_awprot[1] B4
+set_io axi_awprot[2] B5
+set_io axi_wdata[0] C1
+set_io axi_wdata[1] C2
+set_io axi_wdata[2] C3
+set_io axi_wdata[3] C4
+set_io axi_wdata[4] C5
+set_io axi_wdata[5] C6
+set_io axi_wdata[6] C7
+set_io axi_wdata[7] C8
+set_io axi_wdata[8] C9
+set_io axi_wdata[9] C10
+set_io axi_wdata[10] C11
+set_io axi_wdata[11] C12
+set_io axi_wdata[12] C13
+set_io axi_wdata[13] C14
+set_io axi_wdata[14] C15
+set_io axi_wdata[15] C16
+set_io axi_wdata[16] D1
+set_io axi_wdata[17] D2
+set_io axi_wdata[18] D3
+set_io axi_wdata[19] D4
+set_io axi_wdata[20] D5
+set_io axi_wdata[21] D6
+set_io axi_wdata[22] D7
+set_io axi_wdata[23] D8
+set_io axi_wdata[24] D9
+set_io axi_wdata[25] D10
+set_io axi_wdata[26] D11
+set_io axi_wdata[27] D12
+set_io axi_wdata[28] D13
+set_io axi_wdata[29] D14
+set_io axi_wdata[30] D15
+set_io axi_wdata[31] D16
+set_io axi_wstrb[0] E1
+set_io axi_wstrb[1] E2
+set_io axi_wstrb[2] E3
+set_io axi_wstrb[3] E4
+set_io axi_wvalid E5
+set_io axi_wready E6
+set_io axi_bresp[0] F1
+set_io axi_bresp[1] F2
+set_io axi_bvalid F3
+set_io axi_bready F4
+set_io axi_araddr[0] G2
+set_io axi_araddr[1] G3
+set_io axi_araddr[2] G4
+set_io axi_araddr[3] G5
+set_io axi_araddr[4] G6
+set_io axi_araddr[5] G7
+set_io axi_araddr[6] G8
+set_io axi_araddr[7] G9
+set_io axi_araddr[8] G10
+set_io axi_araddr[9] G11
+set_io axi_araddr[10] G12
+set_io axi_araddr[11] G13
+set_io axi_araddr[12] G14
+set_io axi_araddr[13] H1
+set_io axi_araddr[14] H2
+set_io axi_araddr[15] H3
+set_io axi_arvalid H4
+set_io axi_arready H5
+set_io axi_arprot[0] H6
+set_io axi_arprot[1] H7
+set_io axi_arprot[2] H8
+set_io axi_rdata[0] J1
+set_io axi_rdata[1] J2
+set_io axi_rdata[2] J4
+set_io axi_rdata[3] J5
+set_io axi_rdata[4] J6
+set_io axi_rdata[5] J7
+set_io axi_rdata[6] J8
+set_io axi_rdata[7] J9
+set_io axi_rdata[8] J10
+set_io axi_rdata[9] J11
+set_io axi_rdata[10] J12
+set_io axi_rdata[11] J13
+set_io axi_rdata[12] J14
+set_io axi_rdata[13] K1
+set_io axi_rdata[14] K2
+set_io axi_rdata[15] K3
+set_io axi_rdata[16] K4
+set_io axi_rdata[17] K5
+set_io axi_rdata[18] K6
+set_io axi_rdata[19] K7
+set_io axi_rdata[20] K8
+set_io axi_rdata[21] K9
+set_io axi_rdata[22] K10
+set_io axi_rdata[23] K12
+set_io axi_rdata[24] K13
+set_io axi_rdata[25] K14
+set_io axi_rdata[26] L1
+set_io axi_rdata[27] L2
+set_io axi_rdata[28] L3
+set_io axi_rdata[29] L4
+set_io axi_rdata[30] L5
+set_io axi_rdata[31] L6
+set_io axi_rresp[0] L7
+set_io axi_rresp[1] L8
+set_io axi_rvalid L9
+set_io axi_rready L10
+set_io mem_addr[0] M1
+set_io mem_addr[1] M2
+set_io mem_addr[2] M3
+set_io mem_addr[3] M4
+set_io mem_addr[4] M5
+set_io mem_addr[5] M6
+set_io mem_addr[6] M7
+set_io mem_addr[7] M8
+set_io mem_addr[8] M9
+set_io mem_addr[9] M10
+set_io mem_addr[10] M11
+set_io mem_addr[11] M12
+set_io mem_addr[12] M13
+set_io mem_addr[13] M14
+set_io mem_addr[14] N1
+set_io mem_addr[15] N2
+set_io mem_addr[16] N3
+set_io mem_addr[17] N4
+set_io mem_addr[18] N5
+set_io mem_addr[19] N6
+set_io mem_addr[20] N7
+set_io mem_addr[21] N8
+set_io mem_addr[22] N9
+set_io mem_addr[23] N10
+set_io mem_addr[24] N11
+set_io mem_addr[25] N12
+set_io mem_addr[26] N13
+set_io mem_addr[27] N14
+set_io mem_addr[28] P1
+set_io mem_addr[29] P2
+set_io mem_addr[30] P3
+set_io mem_addr[31] P4
+set_io mem_wdata[0] P5
+set_io mem_wdata[1] P6
+set_io mem_wdata[2] P7
+set_io mem_wdata[3] P8
+set_io mem_wdata[4] P9
+set_io mem_wdata[5] P10
+set_io mem_wdata[6] P11
+set_io mem_wdata[7] P12
+set_io mem_wdata[8] P13
+set_io mem_wdata[9] P14
+set_io mem_wdata[10] R1
+set_io mem_wdata[11] R2
+set_io mem_wdata[12] R3
+set_io mem_wdata[13] R4
+set_io mem_wdata[14] R5
+set_io mem_wdata[15] R6
+set_io mem_rdata[0] R7
+set_io mem_rdata[1] R8
+set_io mem_rdata[2] R9
+set_io mem_rdata[3] R10
+set_io mem_rdata[4] R11
+set_io mem_rdata[5] R12
+set_io mem_rdata[6] R13
+set_io mem_rdata[7] R14
+set_io mem_rdata[8] T1
+set_io mem_rdata[9] T2
+set_io mem_rdata[10] T3
+set_io mem_rdata[11] T4
+set_io mem_rdata[12] T5
+set_io mem_rdata[13] T6
+set_io mem_rdata[14] T7
+set_io mem_rdata[15] T8
+set_io mem_we T9
+set_io mem_oe T10
+set_io mem_ce T11
+set_io mem_ready T12
+set_io led_status[0] B7
+set_io led_status[1] B8
+set_io led_status[2] B9
+set_io led_status[3] B10
+set_io led_status[4] B11
+set_io led_status[5] B12
+set_io led_status[6] B13
+set_io led_status[7] B14
+set_io led_error B6
+set_io irq_out T13
+set_io -drive 12 axi_awready
+set_io -drive 12 axi_wready
+set_io -drive 12 axi_bvalid
+set_io -drive 12 axi_arready
+set_io -drive 12 axi_rvalid
+set_input_delay -clock clk 2.0 [get_ports axi_*]
+set_input_delay -clock clk 2.0 [get_ports mem_rdata*]
+set_input_delay -clock clk 2.0 [get_ports mem_ready]
+set_output_delay -clock clk 4.0 [get_ports axi_*]
+set_output_delay -clock clk 4.0 [get_ports mem_addr*]
+set_output_delay -clock clk 4.0 [get_ports mem_wdata*]
+set_output_delay -clock clk 4.0 [get_ports mem_we]
+set_output_delay -clock clk 4.0 [get_ports mem_oe]
+set_output_delay -clock clk 4.0 [get_ports mem_ce]
+set_multicycle_path -setup 4 -from [get_pins arbiter_*] -to [get_pins mem_*]
+set_multicycle_path -hold 3 -from [get_pins arbiter_*] -to [get_pins mem_*]
+set_multicycle_path -setup 8 -from [get_pins ssi_*] -to [get_pins mem_*]
+set_multicycle_path -hold 7 -from [get_pins ssi_*] -to [get_pins mem_*]
+set_max_delay -from [get_ports rst_n] -to [get_pins rst_sync_*] 20.0
+set_false_path -to [get_ports led_*]
+set_false_path -to [get_ports irq_out]
+
+========================================
+FILE: hw/fpga/top_level.v
+========================================
+
+module top_level #(
+    parameter AXI_ADDR_WIDTH = 16,
+    parameter AXI_DATA_WIDTH = 32,
+    parameter AXI_STRB_WIDTH = 4,
+    parameter AXI_PROT_WIDTH = 3,
+    parameter AXI_RESP_WIDTH = 2,
+    parameter MEM_ADDR_WIDTH = 32,
+    parameter MEM_DATA_WIDTH = 16,
+    parameter LED_STATUS_WIDTH = 8,
+    parameter REG_WIDTH = 32,
+    parameter KEY_WIDTH = 64,
+    parameter SSI_DEPTH_WIDTH = 8,
+    parameter RANKER_RANK_WIDTH = 16,
+    parameter CLIENT_COUNT = 4
+) (
+    input wire clk,
+    input wire rst_n,
+    input  wire [AXI_ADDR_WIDTH-1:0] axi_awaddr,
+    input  wire                      axi_awvalid,
+    output wire                      axi_awready,
+    input  wire [AXI_PROT_WIDTH-1:0] axi_awprot,
+    input  wire [AXI_DATA_WIDTH-1:0] axi_wdata,
+    input  wire [AXI_STRB_WIDTH-1:0] axi_wstrb,
+    input  wire                      axi_wvalid,
+    output wire                      axi_wready,
+    output wire [AXI_RESP_WIDTH-1:0] axi_bresp,
+    output wire                      axi_bvalid,
+    input  wire                      axi_bready,
+    input  wire [AXI_ADDR_WIDTH-1:0] axi_araddr,
+    input  wire                      axi_arvalid,
+    output wire                      axi_arready,
+    input  wire [AXI_PROT_WIDTH-1:0] axi_arprot,
+    output wire [AXI_DATA_WIDTH-1:0] axi_rdata,
+    output wire [AXI_RESP_WIDTH-1:0] axi_rresp,
+    output wire                      axi_rvalid,
+    input  wire                      axi_rready,
+    output wire [MEM_ADDR_WIDTH-1:0] mem_addr,
+    output wire [MEM_DATA_WIDTH-1:0] mem_wdata,
+    input  wire [MEM_DATA_WIDTH-1:0] mem_rdata,
+    output wire                      mem_we,
+    output wire                      mem_oe,
+    output wire                      mem_ce,
+    input  wire                      mem_ready,
+    output wire [LED_STATUS_WIDTH-1:0] led_status,
+    output wire                        led_error,
+    output wire                        irq_out
+);
+
+    localparam BYTE_IDX_0 = 7;
+    localparam BYTE_IDX_1_LOW = 8;
+    localparam BYTE_IDX_1_HIGH = 15;
+    localparam BYTE_IDX_2_LOW = 16;
+    localparam BYTE_IDX_2_HIGH = 23;
+    localparam BYTE_IDX_3_LOW = 24;
+    localparam BYTE_IDX_3_HIGH = 31;
+    localparam BYTE_IDX_4_LOW = 32;
+    localparam BYTE_IDX_4_HIGH = 39;
+    localparam BYTE_IDX_5_LOW = 40;
+    localparam BYTE_IDX_5_HIGH = 47;
+    localparam BYTE_IDX_6_LOW = 48;
+    localparam BYTE_IDX_6_HIGH = 55;
+    localparam BYTE_IDX_7_LOW = 56;
+    localparam BYTE_IDX_7_HIGH = 63;
+    localparam STRB_IDX_0 = 0;
+    localparam STRB_IDX_1 = 1;
+    localparam STRB_IDX_2 = 2;
+    localparam STRB_IDX_3 = 3;
+    localparam CTRL_SSI_START_BIT = 0;
+    localparam CTRL_RANKER_VALID_BIT = 1;
+    localparam STATUS_SSI_FOUND_BIT = 0;
+    localparam STATUS_RANKER_DONE_BIT = 1;
+    localparam STATUS_DEPTH_LOW = 8;
+    localparam STATUS_DEPTH_HIGH = 15;
+    localparam STATUS_RANK_LOW = 16;
+    localparam STATUS_RANK_HIGH = 31;
+    localparam CLIENT_0 = 0;
+    localparam CLIENT_1 = 1;
+    localparam CLIENT_2 = 2;
+    localparam CLIENT_3 = 3;
+    localparam LOGIC_HIGH = 1'b1;
+    localparam LOGIC_LOW = 1'b0;
+    localparam RESP_OKAY = 2'b00;
+    localparam RESP_SLVERR = 2'b10;
+    localparam ZERO_REG = 32'h0;
+    localparam ZERO_KEY = 64'h0;
+    localparam ZERO_ADDR = 16'h0;
+    localparam ZERO_WDATA = 16'h0;
+    localparam ZERO_MEM_ADDR = 32'h0;
+
+    localparam ADDR_CONTROL   = 16'h0000;
+    localparam ADDR_STATUS    = 16'h0004;
+    localparam ADDR_CONFIG    = 16'h0008;
+    localparam ADDR_RESULT    = 16'h000C;
+    localparam ADDR_SSI_KEY_L = 16'h0010;
+    localparam ADDR_SSI_KEY_H = 16'h0014;
+    localparam ADDR_SSI_ROOT  = 16'h0018;
+    localparam ADDR_SSI_RES   = 16'h001C;
+    localparam ADDR_RNK_HASH_L = 16'h0020;
+    localparam ADDR_RNK_HASH_H = 16'h0024;
+    localparam ADDR_RNK_SEG_L = 16'h0028;
+    localparam ADDR_RNK_SEG_H = 16'h002C;
+    localparam ADDR_RNK_POS_L = 16'h0030;
+    localparam ADDR_RNK_POS_H = 16'h0034;
+    localparam ADDR_RNK_SCORE = 16'h0038;
+    localparam ADDR_RNK_RES   = 16'h003C;
+
+    wire reset;
+    reg rst_sync1, rst_sync2;
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) rst_sync1 <= LOGIC_LOW;
+        else rst_sync1 <= LOGIC_HIGH;
+    end
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) rst_sync2 <= LOGIC_LOW;
+        else rst_sync2 <= rst_sync1;
+    end
+
+    assign reset = !rst_sync2;
+
+    reg [REG_WIDTH-1:0] control_reg;
+    reg [REG_WIDTH-1:0] status_reg;
+    reg [REG_WIDTH-1:0] config_reg;
+    reg [REG_WIDTH-1:0] result_reg;
+
+    wire [KEY_WIDTH-1:0] ssi_search_key;
+    wire [REG_WIDTH-1:0] ssi_root_addr;
+    wire                 ssi_start;
+    wire [REG_WIDTH-1:0] ssi_result_addr;
+    wire                 ssi_found;
+    wire [SSI_DEPTH_WIDTH-1:0] ssi_depth;
+    wire                 ssi_done;
+    wire [REG_WIDTH-1:0] ssi_mem_addr;
+    wire                 ssi_mem_req;
+    wire                 ssi_node_valid;
+
+    wire [KEY_WIDTH-1:0] ranker_query_hash;
+    wire [KEY_WIDTH-1:0] ranker_segment_id;
+    wire [KEY_WIDTH-1:0] ranker_segment_pos;
+    wire [REG_WIDTH-1:0] ranker_base_score;
+    wire                 ranker_valid;
+    wire [REG_WIDTH-1:0] ranker_final_score;
+    wire [RANKER_RANK_WIDTH-1:0] ranker_rank;
+    wire                 ranker_done;
+
+    wire [REG_WIDTH-1:0]      arbiter_mem_addr;
+    wire [MEM_DATA_WIDTH-1:0] arbiter_mem_wdata;
+    wire                      arbiter_mem_we;
+    wire                      arbiter_mem_req;
+    wire                      arbiter_grant;
+
+    wire [CLIENT_COUNT-1:0] client_req;
+    wire [CLIENT_COUNT-1:0] client_grant;
+
+    reg aw_ready_reg;
+    reg w_ready_reg;
+    reg b_valid_reg;
+    reg [AXI_RESP_WIDTH-1:0] b_resp_reg;
+    reg ar_ready_reg;
+    reg r_valid_reg;
+    reg [AXI_RESP_WIDTH-1:0] r_resp_reg;
+    reg [AXI_ADDR_WIDTH-1:0] aw_addr_reg;
+    reg aw_valid_reg;
+    reg [AXI_ADDR_WIDTH-1:0] ar_addr_reg;
+    reg [AXI_DATA_WIDTH-1:0] r_data_reg;
+
+    assign axi_awready = aw_ready_reg;
+    assign axi_wready = w_ready_reg;
+    assign axi_bvalid = b_valid_reg;
+    assign axi_bresp = b_resp_reg;
+    assign axi_arready = ar_ready_reg;
+    assign axi_rvalid = r_valid_reg;
+    assign axi_rresp = r_resp_reg;
+    assign axi_rdata = r_data_reg;
+
+    reg [KEY_WIDTH-1:0] ssi_key_reg;
+    reg [REG_WIDTH-1:0] ssi_root_reg;
+    reg [REG_WIDTH-1:0] ssi_result_reg;
+    reg [KEY_WIDTH-1:0] ranker_hash_reg;
+    reg [KEY_WIDTH-1:0] ranker_seg_reg;
+    reg [KEY_WIDTH-1:0] ranker_pos_reg;
+    reg [REG_WIDTH-1:0] ranker_score_reg;
+    reg [REG_WIDTH-1:0] ranker_result_reg;
+
+    wire aw_handshake = axi_awvalid && axi_awready;
+    wire w_handshake = axi_wvalid && axi_wready;
+    wire b_handshake = axi_bvalid && axi_bready;
+    wire ar_handshake = axi_arvalid && axi_arready;
+    wire r_handshake = axi_rvalid && axi_rready;
+
+    always @(posedge clk or posedge reset) begin
+        if (reset) begin
+            aw_ready_reg <= LOGIC_HIGH;
+            w_ready_reg <= LOGIC_HIGH;
+            b_valid_reg <= LOGIC_LOW;
+            b_resp_reg <= RESP_OKAY;
+            aw_addr_reg <= ZERO_ADDR;
+            aw_valid_reg <= LOGIC_LOW;
+            control_reg <= ZERO_REG;
+            config_reg <= ZERO_REG;
+            ssi_key_reg <= ZERO_KEY;
+            ssi_root_reg <= ZERO_REG;
+            ranker_hash_reg <= ZERO_KEY;
+            ranker_seg_reg <= ZERO_KEY;
+            ranker_pos_reg <= ZERO_KEY;
+            ranker_score_reg <= ZERO_REG;
+        end else begin
+            if (aw_handshake && !aw_valid_reg) begin
+                aw_addr_reg <= axi_awaddr;
+                aw_valid_reg <= LOGIC_HIGH;
+                aw_ready_reg <= LOGIC_LOW;
+            end
+            if (w_handshake && aw_valid_reg && !b_valid_reg) begin
+                b_valid_reg <= LOGIC_HIGH;
+                aw_valid_reg <= LOGIC_LOW;
+                w_ready_reg <= LOGIC_LOW;
+                b_resp_reg <= RESP_OKAY;
+                case (aw_addr_reg)
+                    ADDR_CONTROL: begin
+                        if (axi_wstrb[STRB_IDX_0]) control_reg[BYTE_IDX_0:0] <= axi_wdata[BYTE_IDX_0:0];
+                        if (axi_wstrb[STRB_IDX_1]) control_reg[BYTE_IDX_1_HIGH:BYTE_IDX_1_LOW] <= axi_wdata[BYTE_IDX_1_HIGH:BYTE_IDX_1_LOW];
+                        if (axi_wstrb[STRB_IDX_2]) control_reg[BYTE_IDX_2_HIGH:BYTE_IDX_2_LOW] <= axi_wdata[BYTE_IDX_2_HIGH:BYTE_IDX_2_LOW];
+                        if (axi_wstrb[STRB_IDX_3]) control_reg[BYTE_IDX_3_HIGH:BYTE_IDX_3_LOW] <= axi_wdata[BYTE_IDX_3_HIGH:BYTE_IDX_3_LOW];
+                    end
+                    ADDR_CONFIG: begin
+                        if (axi_wstrb[STRB_IDX_0]) config_reg[BYTE_IDX_0:0] <= axi_wdata[BYTE_IDX_0:0];
+                        if (axi_wstrb[STRB_IDX_1]) config_reg[BYTE_IDX_1_HIGH:BYTE_IDX_1_LOW] <= axi_wdata[BYTE_IDX_1_HIGH:BYTE_IDX_1_LOW];
+                        if (axi_wstrb[STRB_IDX_2]) config_reg[BYTE_IDX_2_HIGH:BYTE_IDX_2_LOW] <= axi_wdata[BYTE_IDX_2_HIGH:BYTE_IDX_2_LOW];
+                        if (axi_wstrb[STRB_IDX_3]) config_reg[BYTE_IDX_3_HIGH:BYTE_IDX_3_LOW] <= axi_wdata[BYTE_IDX_3_HIGH:BYTE_IDX_3_LOW];
+                    end
+                    ADDR_SSI_KEY_L: begin
+                        if (axi_wstrb[STRB_IDX_0]) ssi_key_reg[BYTE_IDX_0:0] <= axi_wdata[BYTE_IDX_0:0];
+                        if (axi_wstrb[STRB_IDX_1]) ssi_key_reg[BYTE_IDX_1_HIGH:BYTE_IDX_1_LOW] <= axi_wdata[BYTE_IDX_1_HIGH:BYTE_IDX_1_LOW];
+                        if (axi_wstrb[STRB_IDX_2]) ssi_key_reg[BYTE_IDX_2_HIGH:BYTE_IDX_2_LOW] <= axi_wdata[BYTE_IDX_2_HIGH:BYTE_IDX_2_LOW];
+                        if (axi_wstrb[STRB_IDX_3]) ssi_key_reg[BYTE_IDX_3_HIGH:BYTE_IDX_3_LOW] <= axi_wdata[BYTE_IDX_3_HIGH:BYTE_IDX_3_LOW];
+                    end
+                    ADDR_SSI_KEY_H: begin
+                        if (axi_wstrb[STRB_IDX_0]) ssi_key_reg[BYTE_IDX_4_HIGH:BYTE_IDX_4_LOW] <= axi_wdata[BYTE_IDX_0:0];
+                        if (axi_wstrb[STRB_IDX_1]) ssi_key_reg[BYTE_IDX_5_HIGH:BYTE_IDX_5_LOW] <= axi_wdata[BYTE_IDX_1_HIGH:BYTE_IDX_1_LOW];
+                        if (axi_wstrb[STRB_IDX_2]) ssi_key_reg[BYTE_IDX_6_HIGH:BYTE_IDX_6_LOW] <= axi_wdata[BYTE_IDX_2_HIGH:BYTE_IDX_2_LOW];
+                        if (axi_wstrb[STRB_IDX_3]) ssi_key_reg[BYTE_IDX_7_HIGH:BYTE_IDX_7_LOW] <= axi_wdata[BYTE_IDX_3_HIGH:BYTE_IDX_3_LOW];
+                    end
+                    ADDR_SSI_ROOT: begin
+                        if (axi_wstrb[STRB_IDX_0]) ssi_root_reg[BYTE_IDX_0:0] <= axi_wdata[BYTE_IDX_0:0];
+                        if (axi_wstrb[STRB_IDX_1]) ssi_root_reg[BYTE_IDX_1_HIGH:BYTE_IDX_1_LOW] <= axi_wdata[BYTE_IDX_1_HIGH:BYTE_IDX_1_LOW];
+                        if (axi_wstrb[STRB_IDX_2]) ssi_root_reg[BYTE_IDX_2_HIGH:BYTE_IDX_2_LOW] <= axi_wdata[BYTE_IDX_2_HIGH:BYTE_IDX_2_LOW];
+                        if (axi_wstrb[STRB_IDX_3]) ssi_root_reg[BYTE_IDX_3_HIGH:BYTE_IDX_3_LOW] <= axi_wdata[BYTE_IDX_3_HIGH:BYTE_IDX_3_LOW];
+                    end
+                    ADDR_RNK_HASH_L: begin
+                        if (axi_wstrb[STRB_IDX_0]) ranker_hash_reg[BYTE_IDX_0:0] <= axi_wdata[BYTE_IDX_0:0];
+                        if (axi_wstrb[STRB_IDX_1]) ranker_hash_reg[BYTE_IDX_1_HIGH:BYTE_IDX_1_LOW] <= axi_wdata[BYTE_IDX_1_HIGH:BYTE_IDX_1_LOW];
+                        if (axi_wstrb[STRB_IDX_2]) ranker_hash_reg[BYTE_IDX_2_HIGH:BYTE_IDX_2_LOW] <= axi_wdata[BYTE_IDX_2_HIGH:BYTE_IDX_2_LOW];
+                        if (axi_wstrb[STRB_IDX_3]) ranker_hash_reg[BYTE_IDX_3_HIGH:BYTE_IDX_3_LOW] <= axi_wdata[BYTE_IDX_3_HIGH:BYTE_IDX_3_LOW];
+                    end
+                    ADDR_RNK_HASH_H: begin
+                        if (axi_wstrb[STRB_IDX_0]) ranker_hash_reg[BYTE_IDX_4_HIGH:BYTE_IDX_4_LOW] <= axi_wdata[BYTE_IDX_0:0];
+                        if (axi_wstrb[STRB_IDX_1]) ranker_hash_reg[BYTE_IDX_5_HIGH:BYTE_IDX_5_LOW] <= axi_wdata[BYTE_IDX_1_HIGH:BYTE_IDX_1_LOW];
+                        if (axi_wstrb[STRB_IDX_2]) ranker_hash_reg[BYTE_IDX_6_HIGH:BYTE_IDX_6_LOW] <= axi_wdata[BYTE_IDX_2_HIGH:BYTE_IDX_2_LOW];
+                        if (axi_wstrb[STRB_IDX_3]) ranker_hash_reg[BYTE_IDX_7_HIGH:BYTE_IDX_7_LOW] <= axi_wdata[BYTE_IDX_3_HIGH:BYTE_IDX_3_LOW];
+                    end
+                    ADDR_RNK_SEG_L: begin
+                        if (axi_wstrb[STRB_IDX_0]) ranker_seg_reg[BYTE_IDX_0:0] <= axi_wdata[BYTE_IDX_0:0];
+                        if (axi_wstrb[STRB_IDX_1]) ranker_seg_reg[BYTE_IDX_1_HIGH:BYTE_IDX_1_LOW] <= axi_wdata[BYTE_IDX_1_HIGH:BYTE_IDX_1_LOW];
+                        if (axi_wstrb[STRB_IDX_2]) ranker_seg_reg[BYTE_IDX_2_HIGH:BYTE_IDX_2_LOW] <= axi_wdata[BYTE_IDX_2_HIGH:BYTE_IDX_2_LOW];
+                        if (axi_wstrb[STRB_IDX_3]) ranker_seg_reg[BYTE_IDX_3_HIGH:BYTE_IDX_3_LOW] <= axi_wdata[BYTE_IDX_3_HIGH:BYTE_IDX_3_LOW];
+                    end
+                    ADDR_RNK_SEG_H: begin
+                        if (axi_wstrb[STRB_IDX_0]) ranker_seg_reg[BYTE_IDX_4_HIGH:BYTE_IDX_4_LOW] <= axi_wdata[BYTE_IDX_0:0];
+                        if (axi_wstrb[STRB_IDX_1]) ranker_seg_reg[BYTE_IDX_5_HIGH:BYTE_IDX_5_LOW] <= axi_wdata[BYTE_IDX_1_HIGH:BYTE_IDX_1_LOW];
+                        if (axi_wstrb[STRB_IDX_2]) ranker_seg_reg[BYTE_IDX_6_HIGH:BYTE_IDX_6_LOW] <= axi_wdata[BYTE_IDX_2_HIGH:BYTE_IDX_2_LOW];
+                        if (axi_wstrb[STRB_IDX_3]) ranker_seg_reg[BYTE_IDX_7_HIGH:BYTE_IDX_7_LOW] <= axi_wdata[BYTE_IDX_3_HIGH:BYTE_IDX_3_LOW];
+                    end
+                    ADDR_RNK_POS_L: begin
+                        if (axi_wstrb[STRB_IDX_0]) ranker_pos_reg[BYTE_IDX_0:0] <= axi_wdata[BYTE_IDX_0:0];
+                        if (axi_wstrb[STRB_IDX_1]) ranker_pos_reg[BYTE_IDX_1_HIGH:BYTE_IDX_1_LOW] <= axi_wdata[BYTE_IDX_1_HIGH:BYTE_IDX_1_LOW];
+                        if (axi_wstrb[STRB_IDX_2]) ranker_pos_reg[BYTE_IDX_2_HIGH:BYTE_IDX_2_LOW] <= axi_wdata[BYTE_IDX_2_HIGH:BYTE_IDX_2_LOW];
+                        if (axi_wstrb[STRB_IDX_3]) ranker_pos_reg[BYTE_IDX_3_HIGH:BYTE_IDX_3_LOW] <= axi_wdata[BYTE_IDX_3_HIGH:BYTE_IDX_3_LOW];
+                    end
+                    ADDR_RNK_POS_H: begin
+                        if (axi_wstrb[STRB_IDX_0]) ranker_pos_reg[BYTE_IDX_4_HIGH:BYTE_IDX_4_LOW] <= axi_wdata[BYTE_IDX_0:0];
+                        if (axi_wstrb[STRB_IDX_1]) ranker_pos_reg[BYTE_IDX_5_HIGH:BYTE_IDX_5_LOW] <= axi_wdata[BYTE_IDX_1_HIGH:BYTE_IDX_1_LOW];
+                        if (axi_wstrb[STRB_IDX_2]) ranker_pos_reg[BYTE_IDX_6_HIGH:BYTE_IDX_6_LOW] <= axi_wdata[BYTE_IDX_2_HIGH:BYTE_IDX_2_LOW];
+                        if (axi_wstrb[STRB_IDX_3]) ranker_pos_reg[BYTE_IDX_7_HIGH:BYTE_IDX_7_LOW] <= axi_wdata[BYTE_IDX_3_HIGH:BYTE_IDX_3_LOW];
+                    end
+                    ADDR_RNK_SCORE: begin
+                        if (axi_wstrb[STRB_IDX_0]) ranker_score_reg[BYTE_IDX_0:0] <= axi_wdata[BYTE_IDX_0:0];
+                        if (axi_wstrb[STRB_IDX_1]) ranker_score_reg[BYTE_IDX_1_HIGH:BYTE_IDX_1_LOW] <= axi_wdata[BYTE_IDX_1_HIGH:BYTE_IDX_1_LOW];
+                        if (axi_wstrb[STRB_IDX_2]) ranker_score_reg[BYTE_IDX_2_HIGH:BYTE_IDX_2_LOW] <= axi_wdata[BYTE_IDX_2_HIGH:BYTE_IDX_2_LOW];
+                        if (axi_wstrb[STRB_IDX_3]) ranker_score_reg[BYTE_IDX_3_HIGH:BYTE_IDX_3_LOW] <= axi_wdata[BYTE_IDX_3_HIGH:BYTE_IDX_3_LOW];
+                    end
+                    default: b_resp_reg <= RESP_SLVERR;
+                endcase
+            end
+            if (b_handshake) begin
+                b_valid_reg <= LOGIC_LOW;
+            end
+            if (!aw_valid_reg && !b_valid_reg) begin
+                aw_ready_reg <= LOGIC_HIGH;
+                w_ready_reg <= LOGIC_HIGH;
+            end
+        end
+    end
+
+    always @(posedge clk or posedge reset) begin
+        if (reset) begin
+            ar_ready_reg <= LOGIC_HIGH;
+            r_valid_reg <= LOGIC_LOW;
+            r_resp_reg <= RESP_OKAY;
+            ar_addr_reg <= ZERO_ADDR;
+            r_data_reg <= ZERO_REG;
+        end else begin
+            if (ar_handshake && !r_valid_reg) begin
+                ar_addr_reg <= axi_araddr;
+                r_valid_reg <= LOGIC_HIGH;
+                ar_ready_reg <= LOGIC_LOW;
+                r_resp_reg <= RESP_OKAY;
+                case (axi_araddr)
+                    ADDR_CONTROL: r_data_reg <= control_reg;
+                    ADDR_STATUS: r_data_reg <= status_reg;
+                    ADDR_CONFIG: r_data_reg <= config_reg;
+                    ADDR_RESULT: r_data_reg <= result_reg;
+                    ADDR_SSI_KEY_L: r_data_reg <= ssi_key_reg[REG_WIDTH-1:0];
+                    ADDR_SSI_KEY_H: r_data_reg <= ssi_key_reg[KEY_WIDTH-1:REG_WIDTH];
+                    ADDR_SSI_ROOT: r_data_reg <= ssi_root_reg;
+                    ADDR_SSI_RES: r_data_reg <= ssi_result_reg;
+                    ADDR_RNK_HASH_L: r_data_reg <= ranker_hash_reg[REG_WIDTH-1:0];
+                    ADDR_RNK_HASH_H: r_data_reg <= ranker_hash_reg[KEY_WIDTH-1:REG_WIDTH];
+                    ADDR_RNK_SEG_L: r_data_reg <= ranker_seg_reg[REG_WIDTH-1:0];
+                    ADDR_RNK_SEG_H: r_data_reg <= ranker_seg_reg[KEY_WIDTH-1:REG_WIDTH];
+                    ADDR_RNK_POS_L: r_data_reg <= ranker_pos_reg[REG_WIDTH-1:0];
+                    ADDR_RNK_POS_H: r_data_reg <= ranker_pos_reg[KEY_WIDTH-1:REG_WIDTH];
+                    ADDR_RNK_SCORE: r_data_reg <= ranker_score_reg;
+                    ADDR_RNK_RES: r_data_reg <= ranker_result_reg;
+                    default: begin
+                        r_data_reg <= ZERO_REG;
+                        r_resp_reg <= RESP_SLVERR;
+                    end
+                endcase
+            end
+            if (r_handshake) begin
+                r_valid_reg <= LOGIC_LOW;
+            end
+            if (!r_valid_reg) begin
+                ar_ready_reg <= LOGIC_HIGH;
+            end
+        end
+    end
+
+    assign ssi_search_key = ssi_key_reg;
+    assign ssi_root_addr = ssi_root_reg;
+    assign ssi_start = control_reg[CTRL_SSI_START_BIT];
+
+    assign ranker_query_hash = ranker_hash_reg;
+    assign ranker_segment_id = ranker_seg_reg;
+    assign ranker_segment_pos = ranker_pos_reg;
+    assign ranker_base_score = ranker_score_reg;
+    assign ranker_valid = control_reg[CTRL_RANKER_VALID_BIT];
+
+    always @(posedge clk or posedge reset) begin
+        if (reset) begin
+            ssi_result_reg <= ZERO_REG;
+            ranker_result_reg <= ZERO_REG;
+            status_reg <= ZERO_REG;
+        end else begin
+            if (ssi_done) begin
+                ssi_result_reg <= ssi_result_addr;
+                status_reg[STATUS_SSI_FOUND_BIT] <= ssi_found;
+                status_reg[STATUS_DEPTH_HIGH:STATUS_DEPTH_LOW] <= ssi_depth;
+            end
+            if (ranker_done) begin
+                ranker_result_reg <= ranker_final_score;
+                status_reg[STATUS_RANKER_DONE_BIT] <= LOGIC_HIGH;
+                status_reg[STATUS_RANK_HIGH:STATUS_RANK_LOW] <= ranker_rank;
+            end
+        end
+    end
+
+    assign ssi_node_valid = client_grant[CLIENT_0] && mem_ready;
+
+    SSISearch_topEntity ssi_search (
+        .clk(clk),
+        .rst(reset),
+        .enable(LOGIC_HIGH),
+        .searchRequest_key(ssi_search_key),
+        .searchRequest_root(ssi_root_addr),
+        .searchRequest_valid(ssi_start),
+        .nodeData(mem_rdata),
+        .nodeValid(ssi_node_valid),
+        .memAddr(ssi_mem_addr),
+        .memReq(ssi_mem_req),
+        .memGrant(client_grant[CLIENT_0]),
+        .resultAddr(ssi_result_addr),
+        .resultFound(ssi_found),
+        .resultDepth(ssi_depth),
+        .resultValid(ssi_done)
+    );
+
+    RankerCore_topEntity ranker_core (
+        .clk(clk),
+        .rst(reset),
+        .enable(LOGIC_HIGH),
+        .queryHash(ranker_query_hash),
+        .segmentID(ranker_segment_id),
+        .segmentPos(ranker_segment_pos),
+        .baseScore(ranker_base_score),
+        .inputValid(ranker_valid),
+        .finalScore(ranker_final_score),
+        .rank(ranker_rank),
+        .outputValid(ranker_done)
+    );
+
+    assign client_req[CLIENT_0] = ssi_mem_req;
+    assign client_req[CLIENT_1] = LOGIC_LOW;
+    assign client_req[CLIENT_2] = LOGIC_LOW;
+    assign client_req[CLIENT_3] = LOGIC_LOW;
+
+    MemoryArbiter_topEntity mem_arbiter (
+        .clk(clk),
+        .rst(reset),
+        .enable(LOGIC_HIGH),
+        .client0_req(client_req[CLIENT_0]),
+        .client0_addr(ssi_mem_addr),
+        .client0_wdata(ZERO_WDATA),
+        .client0_we(LOGIC_LOW),
+        .client1_req(client_req[CLIENT_1]),
+        .client1_addr(ZERO_MEM_ADDR),
+        .client1_wdata(ZERO_WDATA),
+        .client1_we(LOGIC_LOW),
+        .client2_req(client_req[CLIENT_2]),
+        .client2_addr(ZERO_MEM_ADDR),
+        .client2_wdata(ZERO_WDATA),
+        .client2_we(LOGIC_LOW),
+        .client3_req(client_req[CLIENT_3]),
+        .client3_addr(ZERO_MEM_ADDR),
+        .client3_wdata(ZERO_WDATA),
+        .client3_we(LOGIC_LOW),
+        .client0_grant(client_grant[CLIENT_0]),
+        .client1_grant(client_grant[CLIENT_1]),
+        .client2_grant(client_grant[CLIENT_2]),
+        .client3_grant(client_grant[CLIENT_3]),
+        .memAddr(arbiter_mem_addr),
+        .memWData(arbiter_mem_wdata),
+        .memWE(arbiter_mem_we),
+        .memReq(arbiter_mem_req),
+        .memReady(mem_ready)
+    );
+
+    assign mem_addr = arbiter_mem_addr;
+    assign mem_wdata = arbiter_mem_wdata;
+    assign mem_we = arbiter_mem_we;
+    assign mem_oe = !arbiter_mem_we && arbiter_mem_req;
+    assign mem_ce = arbiter_mem_req;
+
+    assign led_status = {
+        ssi_done,
+        ranker_done,
+        arbiter_mem_req,
+        mem_ready,
+        client_grant[CLIENT_COUNT-1:0]
+    };
+    assign led_error = (status_reg[STATUS_SSI_FOUND_BIT] == LOGIC_LOW) && ssi_done;
+    assign irq_out = ssi_done || ranker_done;
+
+endmodule
+
+
+========================================
+FILE: hw/fuzz/fuzz_memory.zig
+========================================
+
+const std = @import("std");
+const Memory = @import("../src/core/memory.zig");
+
+const FuzzConfig = struct {
+    iterations: usize = 10000,
+    max_alloc_size: usize = 1024 * 1024,
+    seed: u64 = 0,
+};
+
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    defer _ = gpa.deinit();
+    const allocator = gpa.allocator();
+
+    const config = FuzzConfig{};
+
+    std.debug.print("Fuzz testing memory allocation system...\n", .{});
+    std.debug.print("Iterations: {d}\n", .{config.iterations});
+    std.debug.print("Max allocation size: {d} bytes\n\n", .{config.max_alloc_size});
+
+    var prng = std.rand.DefaultPrng.init(config.seed);
+    const rand = prng.random();
+
+    var allocations = std.ArrayList([]u8).init(allocator);
+    defer {
+        for (allocations.items) |allocation| {
+            allocator.free(allocation);
+        }
+        allocations.deinit();
+    }
+
+    var successful_allocs: usize = 0;
+    var successful_frees: usize = 0;
+    var failed_allocs: usize = 0;
+
+    var i: usize = 0;
+    while (i < config.iterations) : (i += 1) {
+        const operation = rand.intRangeAtMost(u8, 0, 2);
+
+        switch (operation) {
+            0 => {
+                const size = rand.intRangeAtMost(usize, 1, config.max_alloc_size);
+                const alignment = @as(usize, 1) << rand.intRangeAtMost(u6, 0, 6);
+
+                if (allocator.alignedAlloc(u8, alignment, size)) |allocation| {
+                    @memset(allocation, @as(u8, @truncate(rand.int(u8))));
+                    try allocations.append(allocation);
+                    successful_allocs += 1;
+                } else |_| {
+                    failed_allocs += 1;
+                }
+            },
+            1 => {
+                if (allocations.items.len > 0) {
+                    const index = rand.intRangeLessThan(usize, 0, allocations.items.len);
+                    const allocation = allocations.swapRemove(index);
+                    allocator.free(allocation);
+                    successful_frees += 1;
+                }
+            },
+            2 => {
+                if (allocations.items.len > 0) {
+                    const index = rand.intRangeLessThan(usize, 0, allocations.items.len);
+                    const old_allocation = allocations.items[index];
+                    const new_size = rand.intRangeAtMost(usize, 1, config.max_alloc_size);
+
+                    if (allocator.realloc(old_allocation, new_size)) |new_allocation| {
+                        allocations.items[index] = new_allocation;
+                        successful_allocs += 1;
+                    } else |_| {
+                        failed_allocs += 1;
+                    }
+                }
+            },
+            else => unreachable,
+        }
+
+        if (i % 1000 == 0 and i > 0) {
+            std.debug.print("Progress: {d}/{d} iterations, {d} active allocations\n", 
+                .{i, config.iterations, allocations.items.len});
+        }
+    }
+
+    std.debug.print("\nFuzz test completed successfully!\n", .{});
+    std.debug.print("Successful allocations: {d}\n", .{successful_allocs});
+    std.debug.print("Successful frees: {d}\n", .{successful_frees});
+    std.debug.print("Failed allocations: {d}\n", .{failed_allocs});
+    std.debug.print("Final active allocations: {d}\n", .{allocations.items.len});
+
+    if (allocations.items.len > 0) {
+        std.debug.print("\nWARNING: Memory leak detected! {d} allocations not freed\n", 
+            .{allocations.items.len});
+        return error.MemoryLeak;
+    }
+}
+
+========================================
+FILE: hw/fuzz/fuzz_ssi.zig
+========================================
+
+const std = @import("std");
+const SSI = @import("../src/index/ssi.zig").SSI;
+
+const FuzzConfig = struct {
+    iterations: usize = 5000,
+    max_tokens: usize = 1024,
+    max_query_tokens: usize = 128,
+    seed: u64 = 12345,
+};
+
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    defer _ = gpa.deinit();
+    const allocator = gpa.allocator();
+
+    const config = FuzzConfig{};
+
+    std.debug.print("Fuzz testing SSI (Succinct Semantic Index)...\n", .{});
+    std.debug.print("Iterations: {d}\n", .{config.iterations});
+    std.debug.print("Max tokens per document: {d}\n", .{config.max_tokens});
+    std.debug.print("Max query tokens: {d}\n\n", .{config.max_query_tokens});
+
+    var prng = std.rand.DefaultPrng.init(config.seed);
+    const rand = prng.random();
+
+    var successful_inserts: usize = 0;
+    var successful_queries: usize = 0;
+    var failed_ops: usize = 0;
+
+    var documents = std.ArrayList([]u32).init(allocator);
+    defer {
+        for (documents.items) |doc| {
+            allocator.free(doc);
+        }
+        documents.deinit();
+    }
+
+    var ssi = SSI.init(allocator);
+    defer ssi.deinit();
+
+    var i: usize = 0;
+    while (i < config.iterations) : (i += 1) {
+        const operation = rand.intRangeAtMost(u8, 0, 1);
+
+        switch (operation) {
+            0 => {
+                const num_tokens = rand.intRangeAtMost(usize, 1, config.max_tokens);
+                const tokens = try allocator.alloc(u32, num_tokens);
+
+                for (tokens) |*token| {
+                    token.* = rand.int(u32) % 50000;
+                }
+
+                const position = @as(u64, i);
+                const is_anchor = rand.boolean();
+
+                ssi.addSequence(tokens, position, is_anchor) catch {
+                    allocator.free(tokens);
+                    failed_ops += 1;
+                    continue;
+                };
+
+                try documents.append(tokens);
+                successful_inserts += 1;
+            },
+            1 => {
+                if (documents.items.len > 0) {
+                    const query_len = rand.intRangeAtMost(usize, 1, config.max_query_tokens);
+                    const query = try allocator.alloc(u32, query_len);
+                    defer allocator.free(query);
+
+                    for (query) |*token| {
+                        token.* = rand.int(u32) % 50000;
+                    }
+
+                    const results = ssi.retrieveTopK(query, 10, allocator) catch {
+                        failed_ops += 1;
+                        continue;
+                    };
+
+                    defer {
+                        for (results) |*result| {
+                            result.deinit(allocator);
+                        }
+                        allocator.free(results);
+                    }
+
+                    successful_queries += 1;
+                } else {
+                    failed_ops += 1;
+                }
+            },
+            else => unreachable,
+        }
+
+        if (i % 500 == 0 and i > 0) {
+            std.debug.print("Progress: {d}/{d} iterations, {d} documents indexed\n", 
+                .{i, config.iterations, documents.items.len});
+        }
+    }
+
+    std.debug.print("\nFuzz test completed!\n", .{});
+    std.debug.print("Successful inserts: {d}\n", .{successful_inserts});
+    std.debug.print("Successful queries: {d}\n", .{successful_queries});
+    std.debug.print("Failed operations: {d}\n", .{failed_ops});
+    std.debug.print("Total documents: {d}\n", .{documents.items.len});
+
+    var total_tokens: usize = 0;
+    for (documents.items) |doc| {
+        total_tokens += doc.len;
+    }
+    std.debug.print("Total tokens indexed: {d}\n", .{total_tokens});
+}
+
+========================================
+FILE: hw/fuzz/fuzz_tensor.zig
+========================================
+
+const std = @import("std");
+const Tensor = @import("../src/core/tensor.zig").Tensor;
+const types = @import("../src/core/types.zig");
+
+const FuzzConfig = struct {
+    iterations: usize = 5000,
+    max_dim_size: usize = 256,
+    max_rank: usize = 4,
+    seed: u64 = 42,
+};
+
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    defer _ = gpa.deinit();
+    const allocator = gpa.allocator();
+
+    const config = FuzzConfig{};
+
+    std.debug.print("Fuzz testing tensor operations...\n", .{});
+    std.debug.print("Iterations: {d}\n", .{config.iterations});
+    std.debug.print("Max dimension size: {d}\n", .{config.max_dim_size});
+    std.debug.print("Max rank: {d}\n\n", .{config.max_rank});
+
+    var prng = std.rand.DefaultPrng.init(config.seed);
+    const rand = prng.random();
+
+    var successful_ops: usize = 0;
+    var failed_ops: usize = 0;
+
+    var i: usize = 0;
+    while (i < config.iterations) : (i += 1) {
+        const rank = rand.intRangeAtMost(usize, 1, config.max_rank);
+        var shape = std.ArrayList(usize).init(allocator);
+        defer shape.deinit();
+
+        var total_elements: usize = 1;
+        var j: usize = 0;
+        while (j < rank) : (j += 1) {
+            const dim = rand.intRangeAtMost(usize, 1, config.max_dim_size);
+            try shape.append(dim);
+            total_elements *= dim;
+        }
+
+        if (total_elements > 1024 * 1024) {
+            continue;
+        }
+
+        var tensor = Tensor.init(allocator, shape.items) catch {
+            failed_ops += 1;
+            continue;
+        };
+        defer tensor.deinit();
+
+        for (tensor.data) |*val| {
+            val.* = rand.float(f32) * 2.0 - 1.0;
+        }
+
+        const operation = rand.intRangeAtMost(u8, 0, 3);
+
+        const result = switch (operation) {
+            0 => blk: {
+                var sum: f32 = 0.0;
+                for (tensor.data) |val| {
+                    sum += val;
+                }
+                break :blk sum;
+            },
+            1 => blk: {
+                var max: f32 = -std.math.inf(f32);
+                for (tensor.data) |val| {
+                    if (val > max) max = val;
+                }
+                break :blk max;
+            },
+            2 => blk: {
+                var sum_sq: f32 = 0.0;
+                for (tensor.data) |val| {
+                    sum_sq += val * val;
+                }
+                break :blk @sqrt(sum_sq);
+            },
+            3 => blk: {
+                const scale = rand.float(f32) * 2.0;
+                for (tensor.data) |*val| {
+                    val.* *= scale;
+                }
+                break :blk scale;
+            },
+            else => unreachable,
+        };
+
+        if (std.math.isNan(result) or std.math.isInf(result)) {
+            failed_ops += 1;
+            std.debug.print("WARNING: Invalid result detected at iteration {d}\n", .{i});
+        } else {
+            successful_ops += 1;
+        }
+
+        if (i % 500 == 0 and i > 0) {
+            std.debug.print("Progress: {d}/{d} iterations\n", .{i, config.iterations});
+        }
+    }
+
+    std.debug.print("\nFuzz test completed!\n", .{});
+    std.debug.print("Successful operations: {d}\n", .{successful_ops});
+    std.debug.print("Failed operations: {d}\n", .{failed_ops});
+
+    if (failed_ops > config.iterations / 10) {
+        std.debug.print("\nWARNING: High failure rate detected!\n", .{});
+        return error.HighFailureRate;
+    }
+}
+
