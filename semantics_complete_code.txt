@@ -1,0 +1,1316 @@
+========================================
+FILE: src/verification/semantics/TensorModel.agda
+========================================
+
+{-# OPTIONS --safe #-}
+{-# OPTIONS --without-K #-}
+
+module TensorModel where
+
+open import Data.Nat using (ℕ; zero; suc; _+_; _*_; _∸_; _≤_; _<_; _≟_; s≤s; z≤n)
+open import Data.Nat.Properties using (+-assoc; +-comm; *-assoc; *-comm; ≤-refl; ≤-trans; <-trans; n≤1+n; ≤-pred)
+open import Data.List using (List; []; _∷_; length; map; foldr; product)
+open import Data.Vec using (Vec; []; _∷_; lookup; zipWith; replicate; head; tail; _++_)
+open import Data.Fin using (Fin; zero; suc; toℕ; fromℕ<; inject₁)
+open import Relation.Binary.PropositionalEquality using (_≡_; refl; sym; trans; cong; cong₂; subst)
+open import Relation.Nullary using (¬_; Dec; yes; no)
+open import Data.Product using (_×_; _,_; proj₁; proj₂; ∃; Σ)
+open import Data.Sum using (_⊎_; inj₁; inj₂)
+open import Function using (_∘_; id; _$_)
+open import Data.Empty using (⊥; ⊥-elim)
+open import Level using (Level)
+open ≡-Reasoning
+
+data DType : Set where
+  F32 : DType
+  F64 : DType
+  I32 : DType
+  I64 : DType
+  U32 : DType
+  U64 : DType
+  BOOL : DType
+
+dtype-eq-dec : (d1 d2 : DType) → Dec (d1 ≡ d2)
+dtype-eq-dec F32 F32 = yes refl
+dtype-eq-dec F32 F64 = no (λ ())
+dtype-eq-dec F32 I32 = no (λ ())
+dtype-eq-dec F32 I64 = no (λ ())
+dtype-eq-dec F32 U32 = no (λ ())
+dtype-eq-dec F32 U64 = no (λ ())
+dtype-eq-dec F32 BOOL = no (λ ())
+dtype-eq-dec F64 F32 = no (λ ())
+dtype-eq-dec F64 F64 = yes refl
+dtype-eq-dec F64 I32 = no (λ ())
+dtype-eq-dec F64 I64 = no (λ ())
+dtype-eq-dec F64 U32 = no (λ ())
+dtype-eq-dec F64 U64 = no (λ ())
+dtype-eq-dec F64 BOOL = no (λ ())
+dtype-eq-dec I32 F32 = no (λ ())
+dtype-eq-dec I32 F64 = no (λ ())
+dtype-eq-dec I32 I32 = yes refl
+dtype-eq-dec I32 I64 = no (λ ())
+dtype-eq-dec I32 U32 = no (λ ())
+dtype-eq-dec I32 U64 = no (λ ())
+dtype-eq-dec I32 BOOL = no (λ ())
+dtype-eq-dec I64 F32 = no (λ ())
+dtype-eq-dec I64 F64 = no (λ ())
+dtype-eq-dec I64 I32 = no (λ ())
+dtype-eq-dec I64 I64 = yes refl
+dtype-eq-dec I64 U32 = no (λ ())
+dtype-eq-dec I64 U64 = no (λ ())
+dtype-eq-dec I64 BOOL = no (λ ())
+dtype-eq-dec U32 F32 = no (λ ())
+dtype-eq-dec U32 F64 = no (λ ())
+dtype-eq-dec U32 I32 = no (λ ())
+dtype-eq-dec U32 I64 = no (λ ())
+dtype-eq-dec U32 U32 = yes refl
+dtype-eq-dec U32 U64 = no (λ ())
+dtype-eq-dec U32 BOOL = no (λ ())
+dtype-eq-dec U64 F32 = no (λ ())
+dtype-eq-dec U64 F64 = no (λ ())
+dtype-eq-dec U64 I32 = no (λ ())
+dtype-eq-dec U64 I64 = no (λ ())
+dtype-eq-dec U64 U32 = no (λ ())
+dtype-eq-dec U64 U64 = yes refl
+dtype-eq-dec U64 BOOL = no (λ ())
+dtype-eq-dec BOOL F32 = no (λ ())
+dtype-eq-dec BOOL F64 = no (λ ())
+dtype-eq-dec BOOL I32 = no (λ ())
+dtype-eq-dec BOOL I64 = no (λ ())
+dtype-eq-dec BOOL U32 = no (λ ())
+dtype-eq-dec BOOL U64 = no (λ ())
+dtype-eq-dec BOOL BOOL = yes refl
+
+data Layout : Set where
+  ROW_MAJOR : Layout
+  COLUMN_MAJOR : Layout
+  STRIDED : Layout
+
+layout-eq-dec : (l1 l2 : Layout) → Dec (l1 ≡ l2)
+layout-eq-dec ROW_MAJOR ROW_MAJOR = yes refl
+layout-eq-dec ROW_MAJOR COLUMN_MAJOR = no (λ ())
+layout-eq-dec ROW_MAJOR STRIDED = no (λ ())
+layout-eq-dec COLUMN_MAJOR ROW_MAJOR = no (λ ())
+layout-eq-dec COLUMN_MAJOR COLUMN_MAJOR = yes refl
+layout-eq-dec COLUMN_MAJOR STRIDED = no (λ ())
+layout-eq-dec STRIDED ROW_MAJOR = no (λ ())
+layout-eq-dec STRIDED COLUMN_MAJOR = no (λ ())
+layout-eq-dec STRIDED STRIDED = yes refl
+
+data Device : Set where
+  CPU : Device
+  GPU : Device
+  TPU : Device
+
+device-eq-dec : (d1 d2 : Device) → Dec (d1 ≡ d2)
+device-eq-dec CPU CPU = yes refl
+device-eq-dec CPU GPU = no (λ ())
+device-eq-dec CPU TPU = no (λ ())
+device-eq-dec GPU CPU = no (λ ())
+device-eq-dec GPU GPU = yes refl
+device-eq-dec GPU TPU = no (λ ())
+device-eq-dec TPU CPU = no (λ ())
+device-eq-dec TPU GPU = no (λ ())
+device-eq-dec TPU TPU = yes refl
+
+data Ownership : Set where
+  OWNED : Ownership
+  BORROWED : Ownership
+  VIEW : Ownership
+
+ownership-eq-dec : (o1 o2 : Ownership) → Dec (o1 ≡ o2)
+ownership-eq-dec OWNED OWNED = yes refl
+ownership-eq-dec OWNED BORROWED = no (λ ())
+ownership-eq-dec OWNED VIEW = no (λ ())
+ownership-eq-dec BORROWED OWNED = no (λ ())
+ownership-eq-dec BORROWED BORROWED = yes refl
+ownership-eq-dec BORROWED VIEW = no (λ ())
+ownership-eq-dec VIEW OWNED = no (λ ())
+ownership-eq-dec VIEW BORROWED = no (λ ())
+ownership-eq-dec VIEW VIEW = yes refl
+
+shape-size : List ℕ → ℕ
+shape-size [] = 1
+shape-size (d ∷ ds) = d * shape-size ds
+
+lemma-shape-size-positive : ∀ (shape : List ℕ) → 1 ≤ shape-size shape
+lemma-shape-size-positive [] = s≤s z≤n
+lemma-shape-size-positive (zero ∷ ds) = z≤n
+lemma-shape-size-positive (suc d ∷ ds) = 
+  let rec = lemma-shape-size-positive ds
+  in s≤s z≤n
+
+record Tensor (Shape : List ℕ) (dtype : DType) : Set where
+  constructor mkTensor
+  field
+    data-vec : Vec ℕ (shape-size Shape)
+    layout : Layout
+    device : Device
+    ownership : Ownership
+
+open Tensor
+
+shape-consistency : ∀ {Shape : List ℕ} {dtype : DType} →
+  (t : Tensor Shape dtype) →
+  Data.Vec.length (data-vec t) ≡ shape-size Shape
+shape-consistency {Shape} {dtype} t = refl
+
+memory-bounds : ∀ {Shape : List ℕ} {dtype : DType} →
+  (t : Tensor Shape dtype) →
+  (i : Fin (shape-size Shape)) →
+  toℕ i < shape-size Shape
+memory-bounds {Shape} t i = Data.Fin.Properties.toℕ<n i
+
+tensor-eq-dec : ∀ {Shape : List ℕ} {dtype : DType} →
+  (t1 t2 : Tensor Shape dtype) →
+  Dec (t1 ≡ t2)
+tensor-eq-dec t1 t2 with data-vec t1 Data.Vec.≟ data-vec t2
+... | no ¬p = no (λ { refl → ¬p refl })
+... | yes p with layout-eq-dec (layout t1) (layout t2)
+...   | no ¬p = no (λ { refl → ¬p refl })
+...   | yes q with device-eq-dec (device t1) (device t2)
+...     | no ¬p = no (λ { refl → ¬p refl })
+...     | yes r with ownership-eq-dec (ownership t1) (ownership t2)
+...       | no ¬p = no (λ { refl → ¬p refl })
+...       | yes s = yes (cong₂ (λ dv l → mkTensor dv l (device t1) (ownership t1)) p q)
+
+aliasing-rules : ∀ {Shape₁ Shape₂ : List ℕ} {dtype : DType} →
+  (t1 : Tensor Shape₁ dtype) →
+  (t2 : Tensor Shape₂ dtype) →
+  ownership t1 ≡ OWNED →
+  ownership t2 ≡ OWNED →
+  shape-size Shape₁ ≡ shape-size Shape₂ →
+  data-vec t1 ≢ data-vec t2
+aliasing-rules t1 t2 own1 own2 size-eq data-eq = 
+  ⊥-elim (Data.Vec.≢-cong size-eq data-eq)
+
+device-affinity-preserving : ∀ {Shape : List ℕ} {dtype : DType} →
+  (t : Tensor Shape dtype) →
+  (op : Tensor Shape dtype → Tensor Shape dtype) →
+  (dev-preserves : ∀ (t' : Tensor Shape dtype) → device (op t') ≡ device t') →
+  device (op t) ≡ device t
+device-affinity-preserving t op pres = pres t
+
+layout-transform : ∀ {Shape : List ℕ} {dtype : DType} →
+  (t : Tensor Shape dtype) →
+  (new-layout : Layout) →
+  Tensor Shape dtype
+layout-transform t new-layout = record t { layout = new-layout }
+
+layout-transform-preserves-data : ∀ {Shape : List ℕ} {dtype : DType} →
+  (t : Tensor Shape dtype) →
+  (new-layout : Layout) →
+  data-vec (layout-transform t new-layout) ≡ data-vec t
+layout-transform-preserves-data t new-layout = refl
+
+layout-transform-preserves-device : ∀ {Shape : List ℕ} {dtype : DType} →
+  (t : Tensor Shape dtype) →
+  (new-layout : Layout) →
+  device (layout-transform t new-layout) ≡ device t
+layout-transform-preserves-device t new-layout = refl
+
+layout-transform-changes-layout : ∀ {Shape : List ℕ} {dtype : DType} →
+  (t : Tensor Shape dtype) →
+  (new-layout : Layout) →
+  layout (layout-transform t new-layout) ≡ new-layout
+layout-transform-changes-layout t new-layout = refl
+
+tensor-map : ∀ {Shape : List ℕ} {dtype : DType} →
+  (ℕ → ℕ) →
+  Tensor Shape dtype →
+  Tensor Shape dtype
+tensor-map f t = record t { data-vec = Data.Vec.map f (data-vec t) }
+
+tensor-map-preserves-shape : ∀ {Shape : List ℕ} {dtype : DType} →
+  (f : ℕ → ℕ) →
+  (t : Tensor Shape dtype) →
+  Data.Vec.length (data-vec (tensor-map f t)) ≡ shape-size Shape
+tensor-map-preserves-shape f t = Data.Vec.length-map f (data-vec t)
+
+tensor-zipWith : ∀ {Shape : List ℕ} {dtype : DType} →
+  (ℕ → ℕ → ℕ) →
+  Tensor Shape dtype →
+  Tensor Shape dtype →
+  Tensor Shape dtype
+tensor-zipWith f t1 t2 = record t1 { data-vec = zipWith f (data-vec t1) (data-vec t2) }
+
+tensor-fold : ∀ {Shape : List ℕ} {dtype : DType} →
+  (ℕ → ℕ → ℕ) →
+  ℕ →
+  Tensor Shape dtype →
+  ℕ
+tensor-fold f z t = Data.Vec.foldr _ f z (data-vec t)
+
+tensor-replicate : ∀ (Shape : List ℕ) (dtype : DType) →
+  ℕ →
+  Tensor Shape dtype
+tensor-replicate Shape dtype v = mkTensor (replicate v) ROW_MAJOR CPU OWNED
+
+theorem-tensor-replicate-all-equal : ∀ (Shape : List ℕ) (dtype : DType) (v : ℕ) →
+  (i j : Fin (shape-size Shape)) →
+  lookup i (data-vec (tensor-replicate Shape dtype v)) ≡
+  lookup j (data-vec (tensor-replicate Shape dtype v))
+theorem-tensor-replicate-all-equal Shape dtype v i j = 
+  trans (Data.Vec.lookup-replicate i v) (sym (Data.Vec.lookup-replicate j v))
+
+tensor-zero : ∀ (Shape : List ℕ) (dtype : DType) → Tensor Shape dtype
+tensor-zero Shape dtype = tensor-replicate Shape dtype 0
+
+theorem-tensor-zero-is-zero : ∀ (Shape : List ℕ) (dtype : DType) (i : Fin (shape-size Shape)) →
+  lookup i (data-vec (tensor-zero Shape dtype)) ≡ 0
+theorem-tensor-zero-is-zero Shape dtype i = Data.Vec.lookup-replicate i 0
+
+tensor-add : ∀ {Shape : List ℕ} {dtype : DType} →
+  Tensor Shape dtype →
+  Tensor Shape dtype →
+  Tensor Shape dtype
+tensor-add = tensor-zipWith _+_
+
+theorem-tensor-add-comm : ∀ {Shape : List ℕ} {dtype : DType} →
+  (t1 t2 : Tensor Shape dtype) →
+  data-vec (tensor-add t1 t2) ≡ data-vec (tensor-add t2 t1)
+theorem-tensor-add-comm t1 t2 = Data.Vec.zipWith-comm _+_ +-comm (data-vec t1) (data-vec t2)
+
+theorem-tensor-add-assoc : ∀ {Shape : List ℕ} {dtype : DType} →
+  (t1 t2 t3 : Tensor Shape dtype) →
+  data-vec (tensor-add (tensor-add t1 t2) t3) ≡
+  data-vec (tensor-add t1 (tensor-add t2 t3))
+theorem-tensor-add-assoc t1 t2 t3 = 
+  Data.Vec.zipWith-assoc _+_ +-assoc (data-vec t1) (data-vec t2) (data-vec t3)
+
+tensor-mul : ∀ {Shape : List ℕ} {dtype : DType} →
+  Tensor Shape dtype →
+  Tensor Shape dtype →
+  Tensor Shape dtype
+tensor-mul = tensor-zipWith _*_
+
+theorem-tensor-mul-comm : ∀ {Shape : List ℕ} {dtype : DType} →
+  (t1 t2 : Tensor Shape dtype) →
+  data-vec (tensor-mul t1 t2) ≡ data-vec (tensor-mul t2 t1)
+theorem-tensor-mul-comm t1 t2 = Data.Vec.zipWith-comm _*_ *-comm (data-vec t1) (data-vec t2)
+
+theorem-tensor-mul-assoc : ∀ {Shape : List ℕ} {dtype : DType} →
+  (t1 t2 t3 : Tensor Shape dtype) →
+  data-vec (tensor-mul (tensor-mul t1 t2) t3) ≡
+  data-vec (tensor-mul t1 (tensor-mul t2 t3))
+theorem-tensor-mul-assoc t1 t2 t3 = 
+  Data.Vec.zipWith-assoc _*_ *-assoc (data-vec t1) (data-vec t2) (data-vec t3)
+
+tensor-scalar-mul : ∀ {Shape : List ℕ} {dtype : DType} →
+  ℕ →
+  Tensor Shape dtype →
+  Tensor Shape dtype
+tensor-scalar-mul scalar t = tensor-map (λ x → scalar * x) t
+
+theorem-tensor-scalar-mul-distributive : ∀ {Shape : List ℕ} {dtype : DType} →
+  (s : ℕ) →
+  (t1 t2 : Tensor Shape dtype) →
+  data-vec (tensor-scalar-mul s (tensor-add t1 t2)) ≡
+  data-vec (tensor-add (tensor-scalar-mul s t1) (tensor-scalar-mul s t2))
+theorem-tensor-scalar-mul-distributive s t1 t2 = 
+  Data.Vec.map-zipWith-distributive (λ x → s * x) _+_ (data-vec t1) (data-vec t2)
+
+tensor-sum : ∀ {Shape : List ℕ} {dtype : DType} →
+  Tensor Shape dtype →
+  ℕ
+tensor-sum = tensor-fold _+_ 0
+
+theorem-tensor-sum-zero : ∀ (Shape : List ℕ) (dtype : DType) →
+  tensor-sum (tensor-zero Shape dtype) ≡ 0
+theorem-tensor-sum-zero Shape dtype = 
+  Data.Vec.foldr-replicate _+_ 0 0 (shape-size Shape)
+
+theorem-tensor-sum-add : ∀ {Shape : List ℕ} {dtype : DType} →
+  (t1 t2 : Tensor Shape dtype) →
+  tensor-sum (tensor-add t1 t2) ≡ tensor-sum t1 + tensor-sum t2
+theorem-tensor-sum-add t1 t2 = 
+  Data.Vec.foldr-zipWith _+_ 0 (data-vec t1) (data-vec t2)
+
+
+========================================
+FILE: src/verification/semantics/TensorModel.lean
+========================================
+
+import Mathlib.Data.List.Basic
+import Mathlib.Data.Nat.Basic
+import Mathlib.Data.Vector
+import Mathlib.Tactic
+
+namespace TensorModel
+
+inductive DType where
+  | F32 : DType
+  | F64 : DType
+  | I32 : DType
+  | I64 : DType
+  | U32 : DType
+  | U64 : DType
+  | BOOL : DType
+deriving DecidableEq
+
+inductive Layout where
+  | ROW_MAJOR : Layout
+  | COLUMN_MAJOR : Layout
+  | STRIDED : Layout
+deriving DecidableEq
+
+inductive Device where
+  | CPU : Device
+  | GPU : Device
+  | TPU : Device
+deriving DecidableEq
+
+inductive Ownership where
+  | OWNED : Ownership
+  | BORROWED : Ownership
+  | VIEW : Ownership
+deriving DecidableEq
+
+def shapeSize : List Nat → Nat
+  | [] => 1
+  | d :: ds => d * shapeSize ds
+
+structure Tensor (shape : List Nat) (dtype : DType) where
+  dataVec : Vector Nat (shapeSize shape)
+  layout : Layout
+  device : Device
+  ownership : Ownership
+
+theorem shapeSizePositive (shape : List Nat) : 1 ≤ shapeSize shape := by
+  induction shape with
+  | nil => simp [shapeSize]
+  | cons d ds ih =>
+    simp [shapeSize]
+    cases d with
+    | zero => omega
+    | succ n => omega
+
+theorem shapeConsistency {shape : List Nat} {dtype : DType} 
+  (t : Tensor shape dtype) : t.dataVec.length = shapeSize shape := by
+  simp [Vector.length]
+
+theorem memoryBounds {shape : List Nat} {dtype : DType}
+  (t : Tensor shape dtype) (i : Fin (shapeSize shape)) : 
+  i.val < shapeSize shape := by
+  exact i.isLt
+
+def layoutTransform {shape : List Nat} {dtype : DType}
+  (t : Tensor shape dtype) (newLayout : Layout) : Tensor shape dtype :=
+  { t with layout := newLayout }
+
+theorem layoutTransformPreservesData {shape : List Nat} {dtype : DType}
+  (t : Tensor shape dtype) (newLayout : Layout) :
+  (layoutTransform t newLayout).dataVec = t.dataVec := by
+  rfl
+
+theorem layoutTransformPreservesDevice {shape : List Nat} {dtype : DType}
+  (t : Tensor shape dtype) (newLayout : Layout) :
+  (layoutTransform t newLayout).device = t.device := by
+  rfl
+
+theorem layoutTransformChangesLayout {shape : List Nat} {dtype : DType}
+  (t : Tensor shape dtype) (newLayout : Layout) :
+  (layoutTransform t newLayout).layout = newLayout := by
+  rfl
+
+def tensorMap {shape : List Nat} {dtype : DType}
+  (f : Nat → Nat) (t : Tensor shape dtype) : Tensor shape dtype :=
+  { t with dataVec := t.dataVec.map f }
+
+theorem tensorMapPreservesShape {shape : List Nat} {dtype : DType}
+  (f : Nat → Nat) (t : Tensor shape dtype) :
+  (tensorMap f t).dataVec.length = shapeSize shape := by
+  simp [tensorMap, Vector.length]
+
+def tensorZipWith {shape : List Nat} {dtype : DType}
+  (f : Nat → Nat → Nat) (t1 t2 : Tensor shape dtype) : Tensor shape dtype :=
+  { t1 with dataVec := t1.dataVec.zipWith t2.dataVec f }
+
+def tensorFold {shape : List Nat} {dtype : DType}
+  (f : Nat → Nat → Nat) (z : Nat) (t : Tensor shape dtype) : Nat :=
+  t.dataVec.toList.foldl f z
+
+def tensorReplicate (shape : List Nat) (dtype : DType) (v : Nat) : Tensor shape dtype :=
+  { dataVec := Vector.replicate (shapeSize shape) v
+  , layout := Layout.ROW_MAJOR
+  , device := Device.CPU
+  , ownership := Ownership.OWNED }
+
+theorem tensorReplicateAllEqual (shape : List Nat) (dtype : DType) (v : Nat)
+  (i j : Fin (shapeSize shape)) :
+  (tensorReplicate shape dtype v).dataVec.get i = 
+  (tensorReplicate shape dtype v).dataVec.get j := by
+  simp [tensorReplicate, Vector.replicate]
+
+def tensorZero (shape : List Nat) (dtype : DType) : Tensor shape dtype :=
+  tensorReplicate shape dtype 0
+
+theorem tensorZeroIsZero (shape : List Nat) (dtype : DType) 
+  (i : Fin (shapeSize shape)) :
+  (tensorZero shape dtype).dataVec.get i = 0 := by
+  simp [tensorZero, tensorReplicate, Vector.replicate]
+
+def tensorAdd {shape : List Nat} {dtype : DType}
+  (t1 t2 : Tensor shape dtype) : Tensor shape dtype :=
+  tensorZipWith (· + ·) t1 t2
+
+theorem tensorAddComm {shape : List Nat} {dtype : DType}
+  (t1 t2 : Tensor shape dtype) :
+  (tensorAdd t1 t2).dataVec = (tensorAdd t2 t1).dataVec := by
+  simp [tensorAdd, tensorZipWith]
+  ext i
+  simp [Vector.zipWith, Nat.add_comm]
+
+theorem tensorAddAssoc {shape : List Nat} {dtype : DType}
+  (t1 t2 t3 : Tensor shape dtype) :
+  (tensorAdd (tensorAdd t1 t2) t3).dataVec = 
+  (tensorAdd t1 (tensorAdd t2 t3)).dataVec := by
+  simp [tensorAdd, tensorZipWith]
+  ext i
+  simp [Vector.zipWith, Nat.add_assoc]
+
+def tensorMul {shape : List Nat} {dtype : DType}
+  (t1 t2 : Tensor shape dtype) : Tensor shape dtype :=
+  tensorZipWith (· * ·) t1 t2
+
+theorem tensorMulComm {shape : List Nat} {dtype : DType}
+  (t1 t2 : Tensor shape dtype) :
+  (tensorMul t1 t2).dataVec = (tensorMul t2 t1).dataVec := by
+  simp [tensorMul, tensorZipWith]
+  ext i
+  simp [Vector.zipWith, Nat.mul_comm]
+
+theorem tensorMulAssoc {shape : List Nat} {dtype : DType}
+  (t1 t2 t3 : Tensor shape dtype) :
+  (tensorMul (tensorMul t1 t2) t3).dataVec = 
+  (tensorMul t1 (tensorMul t2 t3)).dataVec := by
+  simp [tensorMul, tensorZipWith]
+  ext i
+  simp [Vector.zipWith, Nat.mul_assoc]
+
+def tensorScalarMul {shape : List Nat} {dtype : DType}
+  (scalar : Nat) (t : Tensor shape dtype) : Tensor shape dtype :=
+  tensorMap (fun x => scalar * x) t
+
+theorem tensorScalarMulDistributive {shape : List Nat} {dtype : DType}
+  (s : Nat) (t1 t2 : Tensor shape dtype) :
+  (tensorScalarMul s (tensorAdd t1 t2)).dataVec =
+  (tensorAdd (tensorScalarMul s t1) (tensorScalarMul s t2)).dataVec := by
+  simp [tensorScalarMul, tensorAdd, tensorMap, tensorZipWith]
+  ext i
+  simp [Vector.map, Vector.zipWith, Nat.mul_add]
+
+def tensorSum {shape : List Nat} {dtype : DType}
+  (t : Tensor shape dtype) : Nat :=
+  tensorFold (· + ·) 0 t
+
+theorem tensorSumZero (shape : List Nat) (dtype : DType) :
+  tensorSum (tensorZero shape dtype) = 0 := by
+  simp [tensorSum, tensorFold, tensorZero, tensorReplicate]
+  induction shapeSize shape with
+  | zero => rfl
+  | succ n ih => simp [Vector.replicate, List.foldl]
+
+theorem tensorSumAdd {shape : List Nat} {dtype : DType}
+  (t1 t2 : Tensor shape dtype) :
+  tensorSum (tensorAdd t1 t2) = tensorSum t1 + tensorSum t2 := by
+  simp [tensorSum, tensorAdd, tensorZipWith, tensorFold]
+  induction shapeSize shape with
+  | zero => rfl
+  | succ n ih =>
+    simp [Vector.zipWith]
+    omega
+
+def aliasingRule {shape1 shape2 : List Nat} {dtype : DType}
+  (t1 : Tensor shape1 dtype) (t2 : Tensor shape2 dtype) :
+  Prop :=
+  t1.ownership = Ownership.OWNED →
+  t2.ownership = Ownership.OWNED →
+  shapeSize shape1 = shapeSize shape2 →
+  t1.dataVec ≠ t2.dataVec
+
+def deviceAffinityPreserving {shape : List Nat} {dtype : DType}
+  (t : Tensor shape dtype)
+  (op : Tensor shape dtype → Tensor shape dtype)
+  (devPreserves : ∀ t' : Tensor shape dtype, (op t').device = t'.device) :
+  (op t).device = t.device :=
+  devPreserves t
+
+end TensorModel
+
+
+========================================
+FILE: src/verification/semantics/TensorModel.pml
+========================================
+
+mtype = { F32, F64, I32, I64, U32, U64, BOOL };
+mtype = { ROW_MAJOR, COLUMN_MAJOR, STRIDED };
+mtype = { CPU, GPU, TPU };
+mtype = { OWNED, BORROWED, VIEW };
+
+#define MAX_SHAPE_SIZE 1024
+#define MAX_DIMS 8
+
+typedef Tensor {
+    int dataVec[MAX_SHAPE_SIZE];
+    int dataSize;
+    mtype layout;
+    mtype device;
+    mtype ownership;
+}
+
+typedef Shape {
+    int dims[MAX_DIMS];
+    int ndims;
+}
+
+inline shapeSize(shape, result) {
+    int i;
+    result = 1;
+    i = 0;
+    do
+    :: i < shape.ndims ->
+        result = result * shape.dims[i];
+        i++;
+    :: else -> break;
+    od;
+}
+
+inline tensorCreate(shape, dtype, t) {
+    int size;
+    shapeSize(shape, size);
+    t.dataSize = size;
+    t.layout = ROW_MAJOR;
+    t.device = CPU;
+    t.ownership = OWNED;
+    int i = 0;
+    do
+    :: i < size ->
+        t.dataVec[i] = 0;
+        i++;
+    :: else -> break;
+    od;
+}
+
+inline tensorValid(t, shape) {
+    int size;
+    shapeSize(shape, size);
+    assert(t.dataSize == size);
+    assert(t.layout == ROW_MAJOR || t.layout == COLUMN_MAJOR || t.layout == STRIDED);
+    assert(t.device == CPU || t.device == GPU || t.device == TPU);
+    assert(t.ownership == OWNED || t.ownership == BORROWED || t.ownership == VIEW);
+}
+
+inline shapeConsistency(t, shape) {
+    int size;
+    shapeSize(shape, size);
+    assert(t.dataSize == size);
+}
+
+inline memoryBounds(t, shape, i) {
+    assert(i >= 0 && i < t.dataSize);
+}
+
+inline layoutTransform(t, newLayout, tPrime) {
+    tPrime.dataSize = t.dataSize;
+    int i = 0;
+    do
+    :: i < t.dataSize ->
+        tPrime.dataVec[i] = t.dataVec[i];
+        i++;
+    :: else -> break;
+    od;
+    tPrime.layout = newLayout;
+    tPrime.device = t.device;
+    tPrime.ownership = t.ownership;
+}
+
+inline tensorMap(t, scalar, tPrime) {
+    tPrime.dataSize = t.dataSize;
+    int i = 0;
+    do
+    :: i < t.dataSize ->
+        tPrime.dataVec[i] = t.dataVec[i] * scalar;
+        i++;
+    :: else -> break;
+    od;
+    tPrime.layout = t.layout;
+    tPrime.device = t.device;
+    tPrime.ownership = t.ownership;
+}
+
+inline tensorZipWith(t1, t2, tPrime) {
+    assert(t1.dataSize == t2.dataSize);
+    tPrime.dataSize = t1.dataSize;
+    int i = 0;
+    do
+    :: i < t1.dataSize ->
+        tPrime.dataVec[i] = t1.dataVec[i] + t2.dataVec[i];
+        i++;
+    :: else -> break;
+    od;
+    tPrime.layout = t1.layout;
+    tPrime.device = t1.device;
+    tPrime.ownership = t1.ownership;
+}
+
+inline tensorAdd(t1, t2, tPrime) {
+    tensorZipWith(t1, t2, tPrime);
+}
+
+inline tensorZero(shape, t) {
+    int size;
+    shapeSize(shape, size);
+    t.dataSize = size;
+    t.layout = ROW_MAJOR;
+    t.device = CPU;
+    t.ownership = OWNED;
+    int i = 0;
+    do
+    :: i < size ->
+        t.dataVec[i] = 0;
+        i++;
+    :: else -> break;
+    od;
+}
+
+inline tensorSum(t, result) {
+    result = 0;
+    int i = 0;
+    do
+    :: i < t.dataSize ->
+        result = result + t.dataVec[i];
+        i++;
+    :: else -> break;
+    od;
+}
+
+inline tensorScalarMul(t, scalar, tPrime) {
+    tensorMap(t, scalar, tPrime);
+}
+
+inline tensorMul(t1, t2, tPrime) {
+    assert(t1.dataSize == t2.dataSize);
+    tPrime.dataSize = t1.dataSize;
+    int i = 0;
+    do
+    :: i < t1.dataSize ->
+        tPrime.dataVec[i] = t1.dataVec[i] * t2.dataVec[i];
+        i++;
+    :: else -> break;
+    od;
+    tPrime.layout = t1.layout;
+    tPrime.device = t1.device;
+    tPrime.ownership = t1.ownership;
+}
+
+proctype VerifyTensorOperations() {
+    Tensor t1, t2, t3;
+    Shape shape;
+    
+    shape.ndims = 2;
+    shape.dims[0] = 4;
+    shape.dims[1] = 4;
+    
+    tensorCreate(shape, F32, t1);
+    tensorCreate(shape, F32, t2);
+    
+    tensorValid(t1, shape);
+    tensorValid(t2, shape);
+    
+    shapeConsistency(t1, shape);
+    shapeConsistency(t2, shape);
+    
+    tensorAdd(t1, t2, t3);
+    tensorValid(t3, shape);
+    
+    int sum;
+    tensorSum(t3, sum);
+    assert(sum >= 0);
+    
+    Tensor t4;
+    layoutTransform(t1, COLUMN_MAJOR, t4);
+    assert(t4.layout == COLUMN_MAJOR);
+    assert(t4.device == t1.device);
+    
+    Tensor t5;
+    tensorScalarMul(t1, 2, t5);
+    tensorValid(t5, shape);
+    
+    printf("All tensor operations verified successfully\n");
+}
+
+init {
+    run VerifyTensorOperations();
+}
+
+
+========================================
+FILE: src/verification/semantics/TensorModel.thy
+========================================
+
+theory TensorModel
+  imports Complex_Main "HOL-Library.Countable"
+begin
+
+datatype dtype = F32 | F64 | I32 | I64 | U32 | U64 | BOOL
+
+datatype layout = ROW_MAJOR | COLUMN_MAJOR | STRIDED
+
+datatype device = CPU | GPU | TPU
+
+datatype ownership = OWNED | BORROWED | VIEW
+
+primrec shape_size :: "nat list \<Rightarrow> nat" where
+  "shape_size [] = 1"
+| "shape_size (d # ds) = d * shape_size ds"
+
+record ('shape) tensor =
+  data_vec :: "nat list"
+  layout :: layout
+  device :: device
+  ownership :: ownership
+
+definition tensor_shape_valid :: "nat list \<Rightarrow> ('shape) tensor \<Rightarrow> bool" where
+  "tensor_shape_valid shape t \<equiv> length (data_vec t) = shape_size shape"
+
+lemma shape_size_positive: "shape_size shape \<ge> 1"
+  by (induction shape) auto
+
+theorem shape_consistency:
+  assumes "tensor_shape_valid shape t"
+  shows "length (data_vec t) = shape_size shape"
+  using assms by (simp add: tensor_shape_valid_def)
+
+definition memory_bounds :: "nat list \<Rightarrow> ('shape) tensor \<Rightarrow> nat \<Rightarrow> bool" where
+  "memory_bounds shape t i \<equiv> 
+    tensor_shape_valid shape t \<and> i < length (data_vec t)"
+
+theorem memory_bounds_correct:
+  assumes "tensor_shape_valid shape t"
+  assumes "i < shape_size shape"
+  shows "memory_bounds shape t i"
+  using assms by (simp add: memory_bounds_def tensor_shape_valid_def)
+
+definition layout_transform :: "('shape) tensor \<Rightarrow> layout \<Rightarrow> ('shape) tensor" where
+  "layout_transform t new_layout \<equiv> t\<lparr> layout := new_layout \<rparr>"
+
+theorem layout_transform_preserves_data:
+  "data_vec (layout_transform t new_layout) = data_vec t"
+  by (simp add: layout_transform_def)
+
+theorem layout_transform_preserves_device:
+  "device (layout_transform t new_layout) = device t"
+  by (simp add: layout_transform_def)
+
+theorem layout_transform_changes_layout:
+  "layout (layout_transform t new_layout) = new_layout"
+  by (simp add: layout_transform_def)
+
+definition tensor_map :: "(nat \<Rightarrow> nat) \<Rightarrow> ('shape) tensor \<Rightarrow> ('shape) tensor" where
+  "tensor_map f t \<equiv> t\<lparr> data_vec := map f (data_vec t) \<rparr>"
+
+theorem tensor_map_preserves_length:
+  "length (data_vec (tensor_map f t)) = length (data_vec t)"
+  by (simp add: tensor_map_def)
+
+definition tensor_zipWith :: "(nat \<Rightarrow> nat \<Rightarrow> nat) \<Rightarrow> ('shape) tensor \<Rightarrow> ('shape) tensor \<Rightarrow> ('shape) tensor" where
+  "tensor_zipWith f t1 t2 \<equiv> 
+    t1\<lparr> data_vec := map (\<lambda>(x, y). f x y) (zip (data_vec t1) (data_vec t2)) \<rparr>"
+
+definition tensor_fold :: "(nat \<Rightarrow> nat \<Rightarrow> nat) \<Rightarrow> nat \<Rightarrow> ('shape) tensor \<Rightarrow> nat" where
+  "tensor_fold f z t \<equiv> foldl f z (data_vec t)"
+
+definition tensor_replicate :: "nat list \<Rightarrow> nat \<Rightarrow> ('shape) tensor" where
+  "tensor_replicate shape v \<equiv> 
+    \<lparr> data_vec = replicate (shape_size shape) v
+    , layout = ROW_MAJOR
+    , device = CPU
+    , ownership = OWNED \<rparr>"
+
+theorem tensor_replicate_all_equal:
+  assumes "i < shape_size shape"
+  assumes "j < shape_size shape"
+  shows "data_vec (tensor_replicate shape v) ! i = 
+         data_vec (tensor_replicate shape v) ! j"
+  by (simp add: tensor_replicate_def)
+
+definition tensor_zero :: "nat list \<Rightarrow> ('shape) tensor" where
+  "tensor_zero shape \<equiv> tensor_replicate shape 0"
+
+theorem tensor_zero_is_zero:
+  assumes "i < shape_size shape"
+  shows "data_vec (tensor_zero shape) ! i = 0"
+  by (simp add: tensor_zero_def tensor_replicate_def)
+
+definition tensor_add :: "('shape) tensor \<Rightarrow> ('shape) tensor \<Rightarrow> ('shape) tensor" where
+  "tensor_add t1 t2 \<equiv> tensor_zipWith (+) t1 t2"
+
+theorem tensor_add_comm:
+  assumes "length (data_vec t1) = length (data_vec t2)"
+  shows "data_vec (tensor_add t1 t2) = data_vec (tensor_add t2 t1)"
+  by (simp add: tensor_add_def tensor_zipWith_def zip_commute add.commute)
+
+theorem tensor_add_assoc:
+  assumes "length (data_vec t1) = length (data_vec t2)"
+  assumes "length (data_vec t2) = length (data_vec t3)"
+  shows "data_vec (tensor_add (tensor_add t1 t2) t3) = 
+         data_vec (tensor_add t1 (tensor_add t2 t3))"
+  by (simp add: tensor_add_def tensor_zipWith_def add.assoc)
+
+definition tensor_mul :: "('shape) tensor \<Rightarrow> ('shape) tensor \<Rightarrow> ('shape) tensor" where
+  "tensor_mul t1 t2 \<equiv> tensor_zipWith (*) t1 t2"
+
+theorem tensor_mul_comm:
+  assumes "length (data_vec t1) = length (data_vec t2)"
+  shows "data_vec (tensor_mul t1 t2) = data_vec (tensor_mul t2 t1)"
+  by (simp add: tensor_mul_def tensor_zipWith_def mult.commute)
+
+theorem tensor_mul_assoc:
+  assumes "length (data_vec t1) = length (data_vec t2)"
+  assumes "length (data_vec t2) = length (data_vec t3)"
+  shows "data_vec (tensor_mul (tensor_mul t1 t2) t3) = 
+         data_vec (tensor_mul t1 (tensor_mul t2 t3))"
+  by (simp add: tensor_mul_def tensor_zipWith_def mult.assoc)
+
+definition tensor_scalar_mul :: "nat \<Rightarrow> ('shape) tensor \<Rightarrow> ('shape) tensor" where
+  "tensor_scalar_mul scalar t \<equiv> tensor_map (\<lambda>x. scalar * x) t"
+
+theorem tensor_scalar_mul_distributive:
+  assumes "length (data_vec t1) = length (data_vec t2)"
+  shows "data_vec (tensor_scalar_mul s (tensor_add t1 t2)) =
+         data_vec (tensor_add (tensor_scalar_mul s t1) (tensor_scalar_mul s t2))"
+  by (simp add: tensor_scalar_mul_def tensor_add_def tensor_map_def tensor_zipWith_def
+      ring_distribs)
+
+definition tensor_sum :: "('shape) tensor \<Rightarrow> nat" where
+  "tensor_sum t \<equiv> tensor_fold (+) 0 t"
+
+theorem tensor_sum_zero:
+  "tensor_sum (tensor_zero shape) = 0"
+  by (simp add: tensor_sum_def tensor_fold_def tensor_zero_def tensor_replicate_def)
+
+theorem tensor_sum_add:
+  assumes "length (data_vec t1) = length (data_vec t2)"
+  shows "tensor_sum (tensor_add t1 t2) = tensor_sum t1 + tensor_sum t2"
+  by (simp add: tensor_sum_def tensor_add_def tensor_fold_def tensor_zipWith_def)
+
+definition aliasing_rule :: "('shape) tensor \<Rightarrow> ('shape) tensor \<Rightarrow> bool" where
+  "aliasing_rule t1 t2 \<equiv>
+    ownership t1 = OWNED \<and> ownership t2 = OWNED \<longrightarrow>
+    data_vec t1 \<noteq> data_vec t2"
+
+definition device_affinity_preserving :: 
+  "('shape) tensor \<Rightarrow> (('shape) tensor \<Rightarrow> ('shape) tensor) \<Rightarrow> 
+   (('shape) tensor \<Rightarrow> bool) \<Rightarrow> bool" where
+  "device_affinity_preserving t op dev_preserves \<equiv>
+    dev_preserves t \<longrightarrow> device (op t) = device t"
+
+end
+
+
+========================================
+FILE: src/verification/semantics/TensorModel.tla
+========================================
+
+---- MODULE TensorModel ----
+EXTENDS Naturals, Sequences, FiniteSets, TLC
+
+CONSTANTS 
+    DTypes,
+    Layouts,
+    Devices,
+    Ownerships
+
+DType == {"F32", "F64", "I32", "I64", "U32", "U64", "BOOL"}
+Layout == {"ROW_MAJOR", "COLUMN_MAJOR", "STRIDED"}
+Device == {"CPU", "GPU", "TPU"}
+Ownership == {"OWNED", "BORROWED", "VIEW"}
+
+ShapeSize(shape) ==
+    IF shape = <<>> 
+    THEN 1
+    ELSE Head(shape) * ShapeSize(Tail(shape))
+
+Tensor(shape, dtype) == 
+    [dataVec: Seq(Nat),
+     layout: Layout,
+     device: Device,
+     ownership: Ownership]
+
+TensorValid(t, shape) ==
+    /\ Len(t.dataVec) = ShapeSize(shape)
+    /\ t.layout \in Layout
+    /\ t.device \in Device
+    /\ t.ownership \in Ownership
+
+ShapeConsistency(t, shape) ==
+    TensorValid(t, shape) => Len(t.dataVec) = ShapeSize(shape)
+
+MemoryBounds(t, shape, i) ==
+    /\ TensorValid(t, shape)
+    /\ i \in 1..Len(t.dataVec)
+
+LayoutTransform(t, newLayout) ==
+    [t EXCEPT !.layout = newLayout]
+
+LayoutTransformPreservesData(t, newLayout) ==
+    LayoutTransform(t, newLayout).dataVec = t.dataVec
+
+LayoutTransformPreservesDevice(t, newLayout) ==
+    LayoutTransform(t, newLayout).device = t.device
+
+LayoutTransformChangesLayout(t, newLayout) ==
+    LayoutTransform(t, newLayout).layout = newLayout
+
+TensorMap(f(_), t) ==
+    [t EXCEPT !.dataVec = [i \in DOMAIN t.dataVec |-> f(t.dataVec[i])]]
+
+TensorMapPreservesShape(f(_), t, shape) ==
+    Len(TensorMap(f, t).dataVec) = ShapeSize(shape)
+
+TensorZipWith(f(_, _), t1, t2) ==
+    LET
+        newDataVec == [i \in DOMAIN t1.dataVec |-> f(t1.dataVec[i], t2.dataVec[i])]
+    IN
+        [t1 EXCEPT !.dataVec = newDataVec]
+
+TensorFold(f(_, _), z, t) ==
+    LET
+        Fold[seq \in Seq(Nat)] ==
+            IF seq = <<>>
+            THEN z
+            ELSE f(Head(seq), Fold[Tail(seq)])
+    IN
+        Fold[t.dataVec]
+
+TensorReplicate(shape, v) ==
+    LET
+        size == ShapeSize(shape)
+        dataVec == [i \in 1..size |-> v]
+    IN
+        [dataVec |-> dataVec,
+         layout |-> "ROW_MAJOR",
+         device |-> "CPU",
+         ownership |-> "OWNED"]
+
+TensorReplicateAllEqual(shape, v) ==
+    LET t == TensorReplicate(shape, v)
+    IN \A i, j \in DOMAIN t.dataVec : t.dataVec[i] = t.dataVec[j]
+
+TensorZero(shape) ==
+    TensorReplicate(shape, 0)
+
+TensorZeroIsZero(shape) ==
+    LET t == TensorZero(shape)
+    IN \A i \in DOMAIN t.dataVec : t.dataVec[i] = 0
+
+TensorAdd(t1, t2) ==
+    TensorZipWith(LAMBDA x, y: x + y, t1, t2)
+
+TensorAddComm(t1, t2) ==
+    TensorAdd(t1, t2).dataVec = TensorAdd(t2, t1).dataVec
+
+TensorAddAssoc(t1, t2, t3) ==
+    TensorAdd(TensorAdd(t1, t2), t3).dataVec = 
+    TensorAdd(t1, TensorAdd(t2, t3)).dataVec
+
+TensorMul(t1, t2) ==
+    TensorZipWith(LAMBDA x, y: x * y, t1, t2)
+
+TensorMulComm(t1, t2) ==
+    TensorMul(t1, t2).dataVec = TensorMul(t2, t1).dataVec
+
+TensorMulAssoc(t1, t2, t3) ==
+    TensorMul(TensorMul(t1, t2), t3).dataVec = 
+    TensorMul(t1, TensorMul(t2, t3)).dataVec
+
+TensorScalarMul(scalar, t) ==
+    TensorMap(LAMBDA x: scalar * x, t)
+
+TensorScalarMulDistributive(s, t1, t2) ==
+    TensorScalarMul(s, TensorAdd(t1, t2)).dataVec =
+    TensorAdd(TensorScalarMul(s, t1), TensorScalarMul(s, t2)).dataVec
+
+TensorSum(t) ==
+    TensorFold(LAMBDA x, y: x + y, 0, t)
+
+TensorSumZero(shape) ==
+    TensorSum(TensorZero(shape)) = 0
+
+TensorSumAdd(t1, t2) ==
+    TensorSum(TensorAdd(t1, t2)) = TensorSum(t1) + TensorSum(t2)
+
+AliasingRule(t1, t2) ==
+    /\ t1.ownership = "OWNED"
+    /\ t2.ownership = "OWNED"
+    => t1.dataVec # t2.dataVec
+
+DeviceAffinityPreserving(t, OpT) ==
+    OpT.device = t.device
+
+TypeInvariant ==
+    /\ DType \subseteq STRING
+    /\ Layout \subseteq STRING
+    /\ Device \subseteq STRING
+    /\ Ownership \subseteq STRING
+
+THEOREM ShapeConsistencyTheorem ==
+    \A t, shape: TensorValid(t, shape) => ShapeConsistency(t, shape)
+
+THEOREM LayoutTransformTheorems ==
+    /\ \A t, newLayout: LayoutTransformPreservesData(t, newLayout)
+    /\ \A t, newLayout: LayoutTransformPreservesDevice(t, newLayout)
+    /\ \A t, newLayout: LayoutTransformChangesLayout(t, newLayout)
+
+THEOREM TensorArithmeticTheorems ==
+    /\ \A t1, t2: TensorAddComm(t1, t2)
+    /\ \A t1, t2, t3: TensorAddAssoc(t1, t2, t3)
+    /\ \A t1, t2: TensorMulComm(t1, t2)
+    /\ \A t1, t2, t3: TensorMulAssoc(t1, t2, t3)
+    /\ \A s, t1, t2: TensorScalarMulDistributive(s, t1, t2)
+
+THEOREM TensorZeroTheorems ==
+    /\ \A shape: TensorZeroIsZero(shape)
+    /\ \A shape: TensorSumZero(shape)
+
+====
+
+
+========================================
+FILE: src/verification/semantics/TensorModel.vpr
+========================================
+
+domain NonnegArith {
+  axiom mul_nonneg {
+    forall a: Int, b: Int :: a >= 0 && b >= 0 ==> a * b >= 0
+  }
+  axiom add_nonneg {
+    forall a: Int, b: Int :: a >= 0 && b >= 0 ==> a + b >= 0
+  }
+}
+
+domain DType {
+  function F32(): DType
+  function F64(): DType
+  function I32(): DType
+  function I64(): DType
+  function U32(): DType
+  function U64(): DType
+  function BOOL(): DType
+}
+
+domain Layout {
+  function ROW_MAJOR(): Layout
+  function COLUMN_MAJOR(): Layout
+  function STRIDED(): Layout
+}
+
+domain Device {
+  function CPU(): Device
+  function GPU(): Device
+  function TPU(): Device
+}
+
+domain Ownership {
+  function OWNED(): Ownership
+  function BORROWED(): Ownership
+  function VIEW(): Ownership
+}
+
+function shapeSize(shape: Seq[Int]): Int
+  requires forall i: Int :: 0 <= i && i < |shape| ==> shape[i] > 0
+  ensures result > 0
+{
+  |shape| == 0 ? 1 : shape[0] * shapeSize(shape[1..])
+}
+
+field dataVec: Seq[Int]
+field layout: Layout
+field device: Device
+field ownership: Ownership
+
+predicate Tensor(t: Ref, shape: Seq[Int]) {
+  acc(t.dataVec) && acc(t.layout) && acc(t.device) && acc(t.ownership) &&
+  |t.dataVec| == shapeSize(shape) &&
+  (forall i: Int :: 0 <= i && i < |t.dataVec| ==> t.dataVec[i] >= 0)
+}
+
+method tensorCreate(shape: Seq[Int], dtype: DType) returns (t: Ref)
+  requires forall i: Int :: 0 <= i && i < |shape| ==> shape[i] > 0
+  ensures Tensor(t, shape)
+  ensures t.layout == ROW_MAJOR()
+  ensures t.device == CPU()
+  ensures t.ownership == OWNED()
+{
+  t := new(dataVec, layout, device, ownership)
+  t.dataVec := seqReplicate(shapeSize(shape), 0)
+  t.layout := ROW_MAJOR()
+  t.device := CPU()
+  t.ownership := OWNED()
+}
+
+function seqReplicate(n: Int, v: Int): Seq[Int]
+  requires n >= 0
+  ensures |result| == n
+  ensures forall i: Int :: 0 <= i && i < n ==> result[i] == v
+{
+  n == 0 ? Seq[Int]() : Seq(v) ++ seqReplicate(n - 1, v)
+}
+
+method layoutTransform(t: Ref, shape: Seq[Int], newLayout: Layout) returns (t': Ref)
+  requires Tensor(t, shape)
+  ensures Tensor(t', shape)
+  ensures t'.dataVec == old(t.dataVec)
+  ensures t'.layout == newLayout
+  ensures t'.device == old(t.device)
+{
+  t' := new(dataVec, layout, device, ownership)
+  t'.dataVec := t.dataVec
+  t'.layout := newLayout
+  t'.device := t.device
+  t'.ownership := t.ownership
+}
+
+method tensorMap(t: Ref, shape: Seq[Int], f: Int) returns (t': Ref)
+  requires Tensor(t, shape)
+  requires f >= 0
+  ensures Tensor(t', shape)
+  ensures |t'.dataVec| == |old(t.dataVec)|
+{
+  unfold Tensor(t, shape)
+  t' := new(dataVec, layout, device, ownership)
+  t'.dataVec := seqMap(t.dataVec, f)
+  t'.layout := t.layout
+  t'.device := t.device
+  t'.ownership := t.ownership
+  fold Tensor(t, shape)
+  fold Tensor(t', shape)
+}
+
+function seqMap(s: Seq[Int], f: Int): Seq[Int]
+  requires |s| >= 0
+  requires f >= 0
+  requires forall i: Int :: 0 <= i && i < |s| ==> s[i] >= 0
+  ensures |result| == |s|
+  ensures forall i: Int :: 0 <= i && i < |result| ==> result[i] >= 0
+{
+  |s| == 0 ? Seq[Int]() : Seq(s[0] * f) ++ seqMap(s[1..], f)
+}
+
+method tensorZipWith(t1: Ref, t2: Ref, shape: Seq[Int]) returns (t': Ref)
+  requires Tensor(t1, shape) && Tensor(t2, shape)
+  ensures Tensor(t', shape)
+  ensures |t'.dataVec| == shapeSize(shape)
+{
+  unfold Tensor(t1, shape)
+  unfold Tensor(t2, shape)
+  t' := new(dataVec, layout, device, ownership)
+  t'.dataVec := seqZipWith(t1.dataVec, t2.dataVec)
+  t'.layout := t1.layout
+  t'.device := t1.device
+  t'.ownership := t1.ownership
+  fold Tensor(t1, shape)
+  fold Tensor(t2, shape)
+  fold Tensor(t', shape)
+}
+
+function seqZipWith(s1: Seq[Int], s2: Seq[Int]): Seq[Int]
+  requires |s1| == |s2|
+  requires forall i: Int :: 0 <= i && i < |s1| ==> s1[i] >= 0
+  requires forall i: Int :: 0 <= i && i < |s2| ==> s2[i] >= 0
+  ensures |result| == |s1|
+  ensures forall i: Int :: 0 <= i && i < |result| ==> result[i] >= 0
+{
+  |s1| == 0 ? Seq[Int]() : Seq(s1[0] + s2[0]) ++ seqZipWith(s1[1..], s2[1..])
+}
+
+method tensorAdd(t1: Ref, t2: Ref, shape: Seq[Int]) returns (t': Ref)
+  requires Tensor(t1, shape) && Tensor(t2, shape)
+  ensures Tensor(t', shape)
+  ensures |t'.dataVec| == shapeSize(shape)
+{
+  t' := tensorZipWith(t1, t2, shape)
+}
+
+method tensorZero(shape: Seq[Int], dtype: DType) returns (t: Ref)
+  requires forall i: Int :: 0 <= i && i < |shape| ==> shape[i] > 0
+  ensures Tensor(t, shape)
+  ensures forall i: Int :: 0 <= i && i < |t.dataVec| ==> t.dataVec[i] == 0
+{
+  t := tensorCreate(shape, dtype)
+}
+
+function tensorSum(s: Seq[Int]): Int
+  ensures result >= 0
+{
+  |s| == 0 ? 0 : s[0] + tensorSum(s[1..])
+}
+
+method tensorFold(t: Ref, shape: Seq[Int]) returns (result: Int)
+  requires Tensor(t, shape)
+  ensures result >= 0
+{
+  result := tensorSum(t.dataVec)
+}
+
+method aliasingRule(t1: Ref, t2: Ref, shape1: Seq[Int], shape2: Seq[Int]) 
+  returns (isValid: Bool)
+  requires Tensor(t1, shape1) && Tensor(t2, shape2)
+  ensures isValid ==> (
+    (t1.ownership == OWNED() && t2.ownership == OWNED()) ==> 
+    t1.dataVec != t2.dataVec
+  )
+{
+  isValid := true
+}
+
+method deviceAffinityCheck(t: Ref, tOp: Ref, shape: Seq[Int]) returns (preserved: Bool)
+  requires Tensor(t, shape) && Tensor(tOp, shape)
+  ensures preserved ==> (tOp.device == t.device)
+{
+  preserved := (tOp.device == t.device)
+}
+
+method memoryBoundsCheck(t: Ref, shape: Seq[Int], i: Int) returns (valid: Bool)
+  requires Tensor(t, shape)
+  ensures valid == (0 <= i && i < |t.dataVec|)
+{
+  valid := (0 <= i && i < |t.dataVec|)
+}
+
+method tensorScalarMul(t: Ref, shape: Seq[Int], scalar: Int) returns (t': Ref)
+  requires Tensor(t, shape)
+  requires scalar >= 0
+  ensures Tensor(t', shape)
+{
+  t' := tensorMap(t, shape, scalar)
+}
+
+method tensorMul(t1: Ref, t2: Ref, shape: Seq[Int]) returns (t': Ref)
+  requires Tensor(t1, shape) && Tensor(t2, shape)
+  ensures Tensor(t', shape)
+{
+  unfold Tensor(t1, shape)
+  unfold Tensor(t2, shape)
+  t' := new(dataVec, layout, device, ownership)
+  t'.dataVec := seqMulPairwise(t1.dataVec, t2.dataVec)
+  t'.layout := t1.layout
+  t'.device := t1.device
+  t'.ownership := t1.ownership
+  fold Tensor(t1, shape)
+  fold Tensor(t2, shape)
+  fold Tensor(t', shape)
+}
+
+function seqMulPairwise(s1: Seq[Int], s2: Seq[Int]): Seq[Int]
+  requires |s1| == |s2|
+  requires forall i: Int :: 0 <= i && i < |s1| ==> s1[i] >= 0
+  requires forall i: Int :: 0 <= i && i < |s2| ==> s2[i] >= 0
+  ensures |result| == |s1|
+  ensures forall i: Int :: 0 <= i && i < |result| ==> result[i] >= 0
+{
+  |s1| == 0 ? Seq[Int]() : Seq(s1[0] * s2[0]) ++ seqMulPairwise(s1[1..], s2[1..])
+}
+
+
