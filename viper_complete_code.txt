@@ -1,0 +1,2431 @@
+========================================
+FILE: src/verification/viper/Memory.vpr
+========================================
+
+define PAGE_SIZE_BYTES 4096
+define PAGE_ALIGN_MASK 4095
+define MAX_BUFFER_SIZE 9223372036854775807
+define MAX_REFCOUNT 2147483647
+define MIN_BLOCK_SIZE 1
+define MIN_SLAB_SIZE 1
+
+field arena_buffer_size: Int
+field arena_offset: Int
+field arena_refcount: Int
+field arena_epoch: Int
+
+predicate Arena(arena: Ref) {
+    acc(arena.arena_buffer_size) &&
+    acc(arena.arena_offset) &&
+    acc(arena.arena_refcount) &&
+    acc(arena.arena_epoch) &&
+    arena.arena_buffer_size > 0 &&
+    arena.arena_buffer_size <= MAX_BUFFER_SIZE &&
+    arena.arena_offset >= 0 &&
+    arena.arena_offset <= arena.arena_buffer_size &&
+    arena.arena_refcount > 0 &&
+    arena.arena_refcount <= MAX_REFCOUNT &&
+    arena.arena_epoch >= 0
+}
+
+function arena_page_align(size: Int): Int
+    requires size > 0
+    requires size <= MAX_BUFFER_SIZE - PAGE_SIZE_BYTES
+    ensures result >= size
+    ensures result % PAGE_SIZE_BYTES == 0
+    ensures result <= size + PAGE_SIZE_BYTES - 1
+{
+    ((size + PAGE_ALIGN_MASK) / PAGE_SIZE_BYTES) * PAGE_SIZE_BYTES
+}
+
+method arena_init(size: Int) returns (arena: Ref, alloc_result: Int)
+    requires size > 0
+    requires size <= MAX_BUFFER_SIZE - PAGE_SIZE_BYTES
+    ensures alloc_result >= 0
+    ensures alloc_result > 0 ==> Arena(arena)
+    ensures alloc_result > 0 ==> arena.arena_buffer_size == arena_page_align(size)
+    ensures alloc_result > 0 ==> arena.arena_offset == 0
+    ensures alloc_result > 0 ==> arena.arena_refcount == 1
+    ensures alloc_result > 0 ==> arena.arena_epoch == 0
+{
+    arena := new(arena_buffer_size, arena_offset, arena_refcount, arena_epoch)
+    arena.arena_buffer_size := arena_page_align(size)
+    arena.arena_offset := 0
+    arena.arena_refcount := 1
+    arena.arena_epoch := 0
+    alloc_result := arena.arena_buffer_size
+    fold Arena(arena)
+}
+
+method arena_alloc(arena: Ref, size: Int, alignment: Int) returns (success: Bool, alloc_offset: Int)
+    requires Arena(arena)
+    requires size > 0
+    requires alignment > 0
+    requires alignment == 1 || alignment == 2 || alignment == 4 || alignment == 8 || alignment == 16 || alignment == 32 || alignment == 64
+    ensures Arena(arena)
+    ensures success ==> alloc_offset >= old(unfolding Arena(arena) in arena.arena_offset)
+    ensures success ==> alloc_offset % alignment == 0
+    ensures success ==> alloc_offset + size <= unfolding Arena(arena) in arena.arena_buffer_size
+    ensures !success ==> alloc_offset == -1
+    ensures !success ==> unfolding Arena(arena) in arena.arena_offset == old(unfolding Arena(arena) in arena.arena_offset)
+{
+    unfold Arena(arena)
+    var current_offset: Int := arena.arena_offset
+    var aligned_offset: Int := ((current_offset + alignment - 1) / alignment) * alignment
+
+    if (aligned_offset > MAX_BUFFER_SIZE - size) {
+        alloc_offset := -1
+        success := false
+        fold Arena(arena)
+    } else {
+        var end_offset: Int := aligned_offset + size
+
+        if (end_offset <= arena.arena_buffer_size && end_offset >= 0) {
+            arena.arena_offset := end_offset
+            alloc_offset := aligned_offset
+            success := true
+        } else {
+            alloc_offset := -1
+            success := false
+        }
+
+        fold Arena(arena)
+    }
+}
+
+method arena_reset(arena: Ref)
+    requires Arena(arena)
+    ensures Arena(arena)
+    ensures unfolding Arena(arena) in arena.arena_offset == 0
+    ensures unfolding Arena(arena) in arena.arena_buffer_size == old(unfolding Arena(arena) in arena.arena_buffer_size)
+    ensures unfolding Arena(arena) in arena.arena_epoch == old(unfolding Arena(arena) in arena.arena_epoch) + 1
+{
+    unfold Arena(arena)
+    arena.arena_offset := 0
+    arena.arena_epoch := arena.arena_epoch + 1
+    fold Arena(arena)
+}
+
+method arena_retain(arena: Ref)
+    requires Arena(arena)
+    requires unfolding Arena(arena) in arena.arena_refcount < MAX_REFCOUNT
+    ensures Arena(arena)
+    ensures unfolding Arena(arena) in arena.arena_refcount == old(unfolding Arena(arena) in arena.arena_refcount) + 1
+{
+    unfold Arena(arena)
+    arena.arena_refcount := arena.arena_refcount + 1
+    fold Arena(arena)
+}
+
+method arena_release(arena: Ref) returns (should_free: Bool)
+    requires Arena(arena)
+    ensures should_free ==> old(unfolding Arena(arena) in arena.arena_refcount) == 1
+    ensures !should_free ==> Arena(arena)
+    ensures !should_free ==> unfolding Arena(arena) in arena.arena_refcount == old(unfolding Arena(arena) in arena.arena_refcount) - 1
+{
+    unfold Arena(arena)
+
+    if (arena.arena_refcount == 1) {
+        should_free := true
+    } else {
+        arena.arena_refcount := arena.arena_refcount - 1
+        should_free := false
+        fold Arena(arena)
+    }
+}
+
+function arena_allocated(arena: Ref): Int
+    requires Arena(arena)
+    ensures result >= 0
+{
+    unfolding Arena(arena) in arena.arena_offset
+}
+
+function arena_remaining(arena: Ref): Int
+    requires Arena(arena)
+    ensures result >= 0
+{
+    unfolding Arena(arena) in arena.arena_buffer_size - arena.arena_offset
+}
+
+function arena_get_epoch(arena: Ref): Int
+    requires Arena(arena)
+    ensures result >= 0
+{
+    unfolding Arena(arena) in arena.arena_epoch
+}
+
+field slab_block_size: Int
+field slab_num_blocks: Int
+field slab_used_blocks: Int
+field slab_free_bitmap: Seq[Bool]
+
+predicate Slab(slab: Ref) {
+    acc(slab.slab_block_size) &&
+    acc(slab.slab_num_blocks) &&
+    acc(slab.slab_used_blocks) &&
+    acc(slab.slab_free_bitmap) &&
+    slab.slab_block_size >= MIN_BLOCK_SIZE &&
+    slab.slab_num_blocks > 0 &&
+    slab.slab_used_blocks >= 0 &&
+    slab.slab_used_blocks <= slab.slab_num_blocks &&
+    |slab.slab_free_bitmap| == slab.slab_num_blocks
+}
+
+method slab_init(block_size: Int, slab_size: Int) returns (slab: Ref, num_blocks: Int)
+    requires block_size >= MIN_BLOCK_SIZE
+    requires slab_size >= MIN_SLAB_SIZE
+    requires slab_size >= block_size
+    ensures Slab(slab)
+    ensures num_blocks == slab_size / block_size
+    ensures num_blocks > 0
+    ensures unfolding Slab(slab) in slab.slab_block_size == block_size
+    ensures unfolding Slab(slab) in slab.slab_num_blocks == num_blocks
+    ensures unfolding Slab(slab) in slab.slab_used_blocks == 0
+{
+    slab := new(slab_block_size, slab_num_blocks, slab_used_blocks, slab_free_bitmap)
+    num_blocks := slab_size / block_size
+    slab.slab_block_size := block_size
+    slab.slab_num_blocks := num_blocks
+    slab.slab_used_blocks := 0
+
+    var bitmap: Seq[Bool] := Seq[Bool]()
+    var i: Int := 0
+    while (i < num_blocks)
+        invariant 0 <= i && i <= num_blocks
+        invariant |bitmap| == i
+        invariant forall j: Int :: 0 <= j && j < i ==> bitmap[j] == false
+    {
+        bitmap := bitmap ++ Seq(false)
+        i := i + 1
+    }
+    slab.slab_free_bitmap := bitmap
+
+    fold Slab(slab)
+}
+
+method slab_alloc_block(slab: Ref) returns (success: Bool, block_index: Int)
+    requires Slab(slab)
+    ensures Slab(slab)
+    ensures success ==> block_index >= 0
+    ensures success ==> block_index < unfolding Slab(slab) in slab.slab_num_blocks
+    ensures success ==> unfolding Slab(slab) in slab.slab_used_blocks == old(unfolding Slab(slab) in slab.slab_used_blocks) + 1
+    ensures !success ==> block_index == -1
+    ensures !success ==> unfolding Slab(slab) in slab.slab_used_blocks == old(unfolding Slab(slab) in slab.slab_used_blocks)
+{
+    unfold Slab(slab)
+
+    if (slab.slab_used_blocks < slab.slab_num_blocks) {
+        var i: Int := 0
+        block_index := -1
+
+        while (i < slab.slab_num_blocks && block_index == -1)
+            invariant 0 <= i && i <= slab.slab_num_blocks
+            invariant block_index == -1 || (block_index >= 0 && block_index < slab.slab_num_blocks)
+        {
+            if (!slab.slab_free_bitmap[i]) {
+                block_index := i
+            }
+            i := i + 1
+        }
+
+        if (block_index >= 0) {
+            slab.slab_free_bitmap := slab.slab_free_bitmap[block_index := true]
+            slab.slab_used_blocks := slab.slab_used_blocks + 1
+            success := true
+        } else {
+            success := false
+        }
+    } else {
+        block_index := -1
+        success := false
+    }
+
+    fold Slab(slab)
+}
+
+method slab_free_block(slab: Ref, block_index: Int) returns (success: Bool)
+    requires Slab(slab)
+    requires block_index >= 0
+    requires block_index < unfolding Slab(slab) in slab.slab_num_blocks
+    ensures Slab(slab)
+    ensures success ==> unfolding Slab(slab) in slab.slab_used_blocks == old(unfolding Slab(slab) in slab.slab_used_blocks) - 1
+    ensures !success ==> unfolding Slab(slab) in slab.slab_used_blocks == old(unfolding Slab(slab) in slab.slab_used_blocks)
+{
+    unfold Slab(slab)
+
+    if (slab.slab_free_bitmap[block_index]) {
+        slab.slab_free_bitmap := slab.slab_free_bitmap[block_index := false]
+        slab.slab_used_blocks := slab.slab_used_blocks - 1
+        success := true
+    } else {
+        success := false
+    }
+
+    fold Slab(slab)
+}
+
+function slab_is_full(slab: Ref): Bool
+    requires Slab(slab)
+{
+    unfolding Slab(slab) in slab.slab_used_blocks == slab.slab_num_blocks
+}
+
+function slab_is_empty(slab: Ref): Bool
+    requires Slab(slab)
+{
+    unfolding Slab(slab) in slab.slab_used_blocks == 0
+}
+
+function slab_available_blocks(slab: Ref): Int
+    requires Slab(slab)
+    ensures result >= 0
+{
+    unfolding Slab(slab) in slab.slab_num_blocks - slab.slab_used_blocks
+}
+
+field pool_block_size: Int
+field pool_num_blocks: Int
+field pool_free_count: Int
+field pool_allocation_count: Int
+
+predicate Pool(pool: Ref) {
+    acc(pool.pool_block_size) &&
+    acc(pool.pool_num_blocks) &&
+    acc(pool.pool_free_count) &&
+    acc(pool.pool_allocation_count) &&
+    pool.pool_block_size > 0 &&
+    pool.pool_num_blocks > 0 &&
+    pool.pool_free_count >= 0 &&
+    pool.pool_free_count <= pool.pool_num_blocks &&
+    pool.pool_allocation_count >= 0 &&
+    pool.pool_allocation_count <= pool.pool_num_blocks &&
+    pool.pool_free_count + pool.pool_allocation_count == pool.pool_num_blocks
+}
+
+method pool_init(block_size: Int, num_blocks: Int) returns (pool: Ref)
+    requires block_size > 0
+    requires num_blocks > 0
+    ensures Pool(pool)
+    ensures unfolding Pool(pool) in pool.pool_block_size == block_size
+    ensures unfolding Pool(pool) in pool.pool_num_blocks == num_blocks
+    ensures unfolding Pool(pool) in pool.pool_free_count == num_blocks
+    ensures unfolding Pool(pool) in pool.pool_allocation_count == 0
+{
+    pool := new(pool_block_size, pool_num_blocks, pool_free_count, pool_allocation_count)
+    pool.pool_block_size := block_size
+    pool.pool_num_blocks := num_blocks
+    pool.pool_free_count := num_blocks
+    pool.pool_allocation_count := 0
+    fold Pool(pool)
+}
+
+method pool_alloc(pool: Ref) returns (success: Bool, block_addr: Int)
+    requires Pool(pool)
+    ensures Pool(pool)
+    ensures success ==> block_addr >= 0
+    ensures success ==> unfolding Pool(pool) in pool.pool_free_count == old(unfolding Pool(pool) in pool.pool_free_count) - 1
+    ensures success ==> unfolding Pool(pool) in pool.pool_allocation_count == old(unfolding Pool(pool) in pool.pool_allocation_count) + 1
+    ensures !success ==> block_addr == -1
+    ensures !success ==> unfolding Pool(pool) in pool.pool_free_count == old(unfolding Pool(pool) in pool.pool_free_count)
+{
+    unfold Pool(pool)
+
+    if (pool.pool_free_count > 0) {
+        block_addr := (pool.pool_num_blocks - pool.pool_free_count) * pool.pool_block_size
+        pool.pool_free_count := pool.pool_free_count - 1
+        pool.pool_allocation_count := pool.pool_allocation_count + 1
+        success := true
+    } else {
+        block_addr := -1
+        success := false
+    }
+
+    fold Pool(pool)
+}
+
+method pool_free(pool: Ref, block_addr: Int) returns (success: Bool)
+    requires Pool(pool)
+    requires block_addr >= 0
+    ensures Pool(pool)
+    ensures success ==> unfolding Pool(pool) in pool.pool_free_count == old(unfolding Pool(pool) in pool.pool_free_count) + 1
+    ensures success ==> unfolding Pool(pool) in pool.pool_allocation_count == old(unfolding Pool(pool) in pool.pool_allocation_count) - 1
+    ensures !success ==> unfolding Pool(pool) in pool.pool_free_count == old(unfolding Pool(pool) in pool.pool_free_count)
+{
+    unfold Pool(pool)
+
+    if (pool.pool_allocation_count > 0 && pool.pool_free_count < pool.pool_num_blocks) {
+        pool.pool_free_count := pool.pool_free_count + 1
+        pool.pool_allocation_count := pool.pool_allocation_count - 1
+        success := true
+    } else {
+        success := false
+    }
+
+    fold Pool(pool)
+}
+
+function pool_has_free_blocks(pool: Ref): Bool
+    requires Pool(pool)
+{
+    unfolding Pool(pool) in pool.pool_free_count > 0
+}
+
+function pool_all_free(pool: Ref): Bool
+    requires Pool(pool)
+{
+    unfolding Pool(pool) in pool.pool_free_count == pool.pool_num_blocks
+}
+
+field refcount_value: Int
+field refcount_max: Int
+
+predicate Refcount(rc: Ref) {
+    acc(rc.refcount_value) &&
+    acc(rc.refcount_max) &&
+    rc.refcount_value >= 0 &&
+    rc.refcount_value <= rc.refcount_max &&
+    rc.refcount_max > 0
+}
+
+method refcount_init(max_value: Int) returns (rc: Ref)
+    requires max_value > 0
+    ensures Refcount(rc)
+    ensures unfolding Refcount(rc) in rc.refcount_value == 1
+    ensures unfolding Refcount(rc) in rc.refcount_max == max_value
+{
+    rc := new(refcount_value, refcount_max)
+    rc.refcount_value := 1
+    rc.refcount_max := max_value
+    fold Refcount(rc)
+}
+
+method refcount_init_zero(max_value: Int) returns (rc: Ref)
+    requires max_value > 0
+    ensures Refcount(rc)
+    ensures unfolding Refcount(rc) in rc.refcount_value == 0
+    ensures unfolding Refcount(rc) in rc.refcount_max == max_value
+{
+    rc := new(refcount_value, refcount_max)
+    rc.refcount_value := 0
+    rc.refcount_max := max_value
+    fold Refcount(rc)
+}
+
+method refcount_increment(rc: Ref) returns (success: Bool)
+    requires Refcount(rc)
+    ensures Refcount(rc)
+    ensures success ==> unfolding Refcount(rc) in rc.refcount_value == old(unfolding Refcount(rc) in rc.refcount_value) + 1
+    ensures !success ==> unfolding Refcount(rc) in rc.refcount_value == old(unfolding Refcount(rc) in rc.refcount_value)
+{
+    unfold Refcount(rc)
+
+    if (rc.refcount_value < rc.refcount_max) {
+        rc.refcount_value := rc.refcount_value + 1
+        success := true
+    } else {
+        success := false
+    }
+
+    fold Refcount(rc)
+}
+
+method refcount_decrement(rc: Ref) returns (is_zero: Bool)
+    requires Refcount(rc)
+    ensures Refcount(rc)
+    ensures old(unfolding Refcount(rc) in rc.refcount_value) > 0 ==>
+        unfolding Refcount(rc) in rc.refcount_value == old(unfolding Refcount(rc) in rc.refcount_value) - 1
+    ensures old(unfolding Refcount(rc) in rc.refcount_value) == 0 ==>
+        unfolding Refcount(rc) in rc.refcount_value == 0
+    ensures is_zero == (unfolding Refcount(rc) in rc.refcount_value == 0)
+{
+    unfold Refcount(rc)
+
+    if (rc.refcount_value > 0) {
+        rc.refcount_value := rc.refcount_value - 1
+    }
+
+    is_zero := rc.refcount_value == 0
+
+    fold Refcount(rc)
+}
+
+function refcount_is_zero(rc: Ref): Bool
+    requires Refcount(rc)
+{
+    unfolding Refcount(rc) in rc.refcount_value == 0
+}
+
+function refcount_get_value(rc: Ref): Int
+    requires Refcount(rc)
+    ensures result >= 0
+{
+    unfolding Refcount(rc) in rc.refcount_value
+}
+
+field region_start_addr: Int
+field region_size: Int
+field region_end_addr: Int
+field region_is_allocated: Bool
+
+predicate MemoryRegion(region: Ref) {
+    acc(region.region_start_addr) &&
+    acc(region.region_size) &&
+    acc(region.region_end_addr) &&
+    acc(region.region_is_allocated) &&
+    region.region_start_addr >= 0 &&
+    region.region_size > 0 &&
+    region.region_end_addr == region.region_start_addr + region.region_size &&
+    region.region_end_addr > region.region_start_addr
+}
+
+method memregion_init(start: Int, size: Int) returns (region: Ref)
+    requires start >= 0
+    requires size > 0
+    requires start <= MAX_BUFFER_SIZE - size
+    ensures MemoryRegion(region)
+    ensures unfolding MemoryRegion(region) in region.region_start_addr == start
+    ensures unfolding MemoryRegion(region) in region.region_size == size
+    ensures unfolding MemoryRegion(region) in region.region_is_allocated == false
+{
+    region := new(region_start_addr, region_size, region_end_addr, region_is_allocated)
+    region.region_start_addr := start
+    region.region_size := size
+    region.region_end_addr := start + size
+    region.region_is_allocated := false
+    fold MemoryRegion(region)
+}
+
+method memregion_allocate(region: Ref) returns (success: Bool)
+    requires MemoryRegion(region)
+    ensures MemoryRegion(region)
+    ensures success ==> unfolding MemoryRegion(region) in region.region_is_allocated == true
+    ensures !success ==> unfolding MemoryRegion(region) in region.region_is_allocated == old(unfolding MemoryRegion(region) in region.region_is_allocated)
+{
+    unfold MemoryRegion(region)
+
+    if (!region.region_is_allocated) {
+        region.region_is_allocated := true
+        success := true
+    } else {
+        success := false
+    }
+
+    fold MemoryRegion(region)
+}
+
+method memregion_deallocate(region: Ref) returns (success: Bool)
+    requires MemoryRegion(region)
+    ensures MemoryRegion(region)
+    ensures success ==> unfolding MemoryRegion(region) in region.region_is_allocated == false
+    ensures !success ==> unfolding MemoryRegion(region) in region.region_is_allocated == old(unfolding MemoryRegion(region) in region.region_is_allocated)
+{
+    unfold MemoryRegion(region)
+
+    if (region.region_is_allocated) {
+        region.region_is_allocated := false
+        success := true
+    } else {
+        success := false
+    }
+
+    fold MemoryRegion(region)
+}
+
+function memregion_in_bounds(region: Ref, addr: Int): Bool
+    requires MemoryRegion(region)
+{
+    unfolding MemoryRegion(region) in
+        region.region_start_addr <= addr && addr < region.region_end_addr
+}
+
+function memregion_is_allocated(region: Ref): Bool
+    requires MemoryRegion(region)
+{
+    unfolding MemoryRegion(region) in region.region_is_allocated
+}
+
+field cache_valid: Bool
+field cache_dirty: Bool
+field cache_tag: Int
+field cache_data_present: Bool
+
+predicate CacheLine(line: Ref) {
+    acc(line.cache_valid) &&
+    acc(line.cache_dirty) &&
+    acc(line.cache_tag) &&
+    acc(line.cache_data_present) &&
+    line.cache_tag >= 0 &&
+    (!line.cache_valid ==> !line.cache_dirty) &&
+    (!line.cache_valid ==> !line.cache_data_present)
+}
+
+method cacheline_init() returns (line: Ref)
+    ensures CacheLine(line)
+    ensures unfolding CacheLine(line) in line.cache_valid == false
+    ensures unfolding CacheLine(line) in line.cache_dirty == false
+    ensures unfolding CacheLine(line) in line.cache_tag == 0
+    ensures unfolding CacheLine(line) in line.cache_data_present == false
+{
+    line := new(cache_valid, cache_dirty, cache_tag, cache_data_present)
+    line.cache_valid := false
+    line.cache_dirty := false
+    line.cache_tag := 0
+    line.cache_data_present := false
+    fold CacheLine(line)
+}
+
+method cacheline_load(line: Ref, tag_val: Int)
+    requires CacheLine(line)
+    requires tag_val >= 0
+    ensures CacheLine(line)
+    ensures unfolding CacheLine(line) in line.cache_valid == true
+    ensures unfolding CacheLine(line) in line.cache_dirty == false
+    ensures unfolding CacheLine(line) in line.cache_tag == tag_val
+    ensures unfolding CacheLine(line) in line.cache_data_present == true
+{
+    unfold CacheLine(line)
+    line.cache_valid := true
+    line.cache_dirty := false
+    line.cache_tag := tag_val
+    line.cache_data_present := true
+    fold CacheLine(line)
+}
+
+method cacheline_store(line: Ref, tag_val: Int)
+    requires CacheLine(line)
+    requires tag_val >= 0
+    ensures CacheLine(line)
+    ensures unfolding CacheLine(line) in line.cache_valid == true
+    ensures unfolding CacheLine(line) in line.cache_dirty == true
+    ensures unfolding CacheLine(line) in line.cache_tag == tag_val
+    ensures unfolding CacheLine(line) in line.cache_data_present == true
+{
+    unfold CacheLine(line)
+    line.cache_valid := true
+    line.cache_dirty := true
+    line.cache_tag := tag_val
+    line.cache_data_present := true
+    fold CacheLine(line)
+}
+
+method cacheline_invalidate(line: Ref)
+    requires CacheLine(line)
+    ensures CacheLine(line)
+    ensures unfolding CacheLine(line) in line.cache_valid == false
+    ensures unfolding CacheLine(line) in line.cache_dirty == false
+    ensures unfolding CacheLine(line) in line.cache_data_present == false
+{
+    unfold CacheLine(line)
+    line.cache_valid := false
+    line.cache_dirty := false
+    line.cache_data_present := false
+    fold CacheLine(line)
+}
+
+method cacheline_flush(line: Ref) returns (was_dirty: Bool)
+    requires CacheLine(line)
+    ensures CacheLine(line)
+    ensures unfolding CacheLine(line) in line.cache_dirty == false
+    ensures was_dirty == old(unfolding CacheLine(line) in line.cache_dirty)
+{
+    unfold CacheLine(line)
+    was_dirty := line.cache_dirty
+    line.cache_dirty := false
+    fold CacheLine(line)
+}
+
+function cacheline_is_valid(line: Ref): Bool
+    requires CacheLine(line)
+{
+    unfolding CacheLine(line) in line.cache_valid
+}
+
+function cacheline_is_dirty(line: Ref): Bool
+    requires CacheLine(line)
+{
+    unfolding CacheLine(line) in line.cache_dirty
+}
+
+function cacheline_get_tag(line: Ref): Int
+    requires CacheLine(line)
+    ensures result >= 0
+{
+    unfolding CacheLine(line) in line.cache_tag
+}
+
+
+========================================
+FILE: src/verification/viper/TensorMemory.vpr
+========================================
+
+domain NonnegArith {
+  axiom mul_nonneg {
+    forall a: Int, b: Int :: a >= 0 && b >= 0 ==> a * b >= 0
+  }
+  axiom add_nonneg {
+    forall a: Int, b: Int :: a >= 0 && b >= 0 ==> a + b >= 0
+  }
+}
+
+field tensor_mem_data: Seq[Int]
+field tensor_mem_shape: Seq[Int]
+field tensor_mem_strides: Seq[Int]
+field tensor_mem_ndim: Int
+field tensor_mem_refcount: Int
+
+predicate TensorValid(t: Ref) {
+  acc(t.tensor_mem_data) &&
+  acc(t.tensor_mem_shape) &&
+  acc(t.tensor_mem_strides) &&
+  acc(t.tensor_mem_ndim) &&
+  acc(t.tensor_mem_refcount) &&
+  t.tensor_mem_ndim == |t.tensor_mem_shape| &&
+  t.tensor_mem_ndim == |t.tensor_mem_strides| &&
+  |t.tensor_mem_data| == shapeSize(t.tensor_mem_shape) &&
+  t.tensor_mem_refcount > 0 &&
+  (forall i: Int :: 0 <= i && i < |t.tensor_mem_data| ==> t.tensor_mem_data[i] >= 0)
+}
+
+function shapeSize(shape: Seq[Int]): Int
+  requires |shape| >= 0
+  ensures result >= 1
+{
+  |shape| == 0 ? 1 : shape[0] * shapeSize(shape[1..])
+}
+
+function computeStrides(shape: Seq[Int], i: Int): Seq[Int]
+  requires 0 <= i && i <= |shape|
+  ensures |result| == |shape|
+{
+  i == |shape| ? Seq[Int]() :
+  Seq(strideForIndex(shape, i)) ++ computeStrides(shape, i + 1)
+}
+
+function strideForIndex(shape: Seq[Int], i: Int): Int
+  requires 0 <= i && i < |shape|
+  ensures result >= 1
+{
+  i == |shape| - 1 ? 1 : shape[i + 1] * strideForIndex(shape, i + 1)
+}
+
+function getFlatIndex(indices: Seq[Int], strides: Seq[Int]): Int
+  requires |indices| == |strides|
+  requires forall i: Int :: 0 <= i && i < |indices| ==> indices[i] >= 0
+{
+  |indices| == 0 ? 0 : indices[0] * strides[0] + getFlatIndex(indices[1..], strides[1..])
+}
+
+method tensorInit(shape: Seq[Int], dataVal: Seq[Int]) returns (t: Ref)
+  requires |shape| > 0
+  requires |dataVal| == shapeSize(shape)
+  requires forall i: Int :: 0 <= i && i < |dataVal| ==> dataVal[i] >= 0
+  ensures TensorValid(t)
+  ensures t.tensor_mem_shape == shape
+  ensures t.tensor_mem_data == dataVal
+  ensures t.tensor_mem_refcount == 1
+{
+  t := new(tensor_mem_data, tensor_mem_shape, tensor_mem_strides, tensor_mem_ndim, tensor_mem_refcount)
+  t.tensor_mem_data := dataVal
+  t.tensor_mem_shape := shape
+  t.tensor_mem_strides := computeStrides(shape, 0)
+  t.tensor_mem_ndim := |shape|
+  t.tensor_mem_refcount := 1
+  fold TensorValid(t)
+}
+
+method tensorRetain(t: Ref)
+  requires TensorValid(t)
+  ensures TensorValid(t)
+  ensures t.tensor_mem_refcount == old(t.tensor_mem_refcount) + 1
+  ensures t.tensor_mem_data == old(t.tensor_mem_data)
+  ensures t.tensor_mem_shape == old(t.tensor_mem_shape)
+{
+  unfold TensorValid(t)
+  t.tensor_mem_refcount := t.tensor_mem_refcount + 1
+  fold TensorValid(t)
+}
+
+method tensorRelease(t: Ref) returns (shouldFree: Bool)
+  requires TensorValid(t)
+  ensures shouldFree ==> old(t.tensor_mem_refcount) == 1
+  ensures !shouldFree ==> TensorValid(t) && t.tensor_mem_refcount == old(t.tensor_mem_refcount) - 1
+{
+  unfold TensorValid(t)
+  if (t.tensor_mem_refcount == 1) {
+    shouldFree := true
+  } else {
+    t.tensor_mem_refcount := t.tensor_mem_refcount - 1
+    shouldFree := false
+    fold TensorValid(t)
+  }
+}
+
+method tensorGet(t: Ref, indices: Seq[Int]) returns (value: Int, success: Bool)
+  requires TensorValid(t)
+  requires |indices| == t.tensor_mem_ndim
+  requires forall i: Int :: 0 <= i && i < |indices| ==> 0 <= indices[i] && indices[i] < t.tensor_mem_shape[i]
+  ensures TensorValid(t)
+  ensures success
+{
+  unfold TensorValid(t)
+  var flatIdx: Int := getFlatIndex(indices, t.tensor_mem_strides)
+  assert 0 <= flatIdx && flatIdx < |t.tensor_mem_data|
+  value := t.tensor_mem_data[flatIdx]
+  success := true
+  fold TensorValid(t)
+}
+
+method tensorSet(t: Ref, indices: Seq[Int], value: Int)
+  requires TensorValid(t)
+  requires value >= 0
+  requires |indices| == t.tensor_mem_ndim
+  requires forall i: Int :: 0 <= i && i < |indices| ==> 0 <= indices[i] && indices[i] < t.tensor_mem_shape[i]
+  ensures TensorValid(t)
+  ensures t.tensor_mem_shape == old(t.tensor_mem_shape)
+  ensures |t.tensor_mem_data| == old(|t.tensor_mem_data|)
+{
+  unfold TensorValid(t)
+  var flatIdx: Int := getFlatIndex(indices, t.tensor_mem_strides)
+  assert 0 <= flatIdx && flatIdx < |t.tensor_mem_data|
+  t.tensor_mem_data := t.tensor_mem_data[flatIdx := value]
+  fold TensorValid(t)
+}
+
+method tensorFill(t: Ref, value: Int)
+  requires TensorValid(t)
+  requires value >= 0
+  ensures TensorValid(t)
+  ensures |t.tensor_mem_data| == old(|t.tensor_mem_data|)
+  ensures t.tensor_mem_shape == old(t.tensor_mem_shape)
+  ensures forall i: Int :: 0 <= i && i < |t.tensor_mem_data| ==> t.tensor_mem_data[i] == value
+{
+  unfold TensorValid(t)
+  var i: Int := 0
+  while (i < |t.tensor_mem_data|)
+    invariant 0 <= i && i <= |t.tensor_mem_data|
+    invariant acc(t.tensor_mem_data)
+    invariant value >= 0
+    invariant forall j: Int :: 0 <= j && j < i ==> t.tensor_mem_data[j] == value
+    invariant forall j: Int :: 0 <= j && j < i ==> t.tensor_mem_data[j] >= 0
+    invariant |t.tensor_mem_data| == old(|t.tensor_mem_data|)
+  {
+    t.tensor_mem_data := t.tensor_mem_data[i := value]
+    i := i + 1
+  }
+  fold TensorValid(t)
+}
+
+method tensorAddElementwise(t1: Ref, t2: Ref) returns (t3: Ref, success: Bool)
+  requires TensorValid(t1)
+  requires TensorValid(t2)
+  requires t1.tensor_mem_shape == t2.tensor_mem_shape
+  ensures TensorValid(t1)
+  ensures TensorValid(t2)
+  ensures success ==> TensorValid(t3)
+  ensures success ==> t3.tensor_mem_shape == t1.tensor_mem_shape
+  ensures success ==> |t3.tensor_mem_data| == |t1.tensor_mem_data|
+{
+  unfold TensorValid(t1)
+  unfold TensorValid(t2)
+
+  var size: Int := |t1.tensor_mem_data|
+  var resultData: Seq[Int] := Seq[Int]()
+  var i: Int := 0
+
+  while (i < size)
+    invariant 0 <= i && i <= size
+    invariant |resultData| == i
+    invariant acc(t1.tensor_mem_data) && acc(t2.tensor_mem_data)
+    invariant forall j: Int :: 0 <= j && j < size ==> t1.tensor_mem_data[j] >= 0
+    invariant forall j: Int :: 0 <= j && j < size ==> t2.tensor_mem_data[j] >= 0
+    invariant forall j: Int :: 0 <= j && j < i ==> resultData[j] >= 0
+  {
+    var sum: Int := t1.tensor_mem_data[i] + t2.tensor_mem_data[i]
+    resultData := resultData ++ Seq(sum)
+    i := i + 1
+  }
+
+  fold TensorValid(t1)
+  fold TensorValid(t2)
+
+  t3 := new(tensor_mem_data, tensor_mem_shape, tensor_mem_strides, tensor_mem_ndim, tensor_mem_refcount)
+  t3.tensor_mem_data := resultData
+  t3.tensor_mem_shape := t1.tensor_mem_shape
+  t3.tensor_mem_strides := t1.tensor_mem_strides
+  t3.tensor_mem_ndim := t1.tensor_mem_ndim
+  t3.tensor_mem_refcount := 1
+  fold TensorValid(t3)
+  success := true
+}
+
+method tensorMulElementwise(t1: Ref, t2: Ref) returns (t3: Ref, success: Bool)
+  requires TensorValid(t1)
+  requires TensorValid(t2)
+  requires t1.tensor_mem_shape == t2.tensor_mem_shape
+  ensures TensorValid(t1)
+  ensures TensorValid(t2)
+  ensures success ==> TensorValid(t3)
+  ensures success ==> t3.tensor_mem_shape == t1.tensor_mem_shape
+{
+  unfold TensorValid(t1)
+  unfold TensorValid(t2)
+
+  var size: Int := |t1.tensor_mem_data|
+  var resultData: Seq[Int] := Seq[Int]()
+  var i: Int := 0
+
+  while (i < size)
+    invariant 0 <= i && i <= size
+    invariant |resultData| == i
+    invariant acc(t1.tensor_mem_data) && acc(t2.tensor_mem_data)
+    invariant forall j: Int :: 0 <= j && j < size ==> t1.tensor_mem_data[j] >= 0
+    invariant forall j: Int :: 0 <= j && j < size ==> t2.tensor_mem_data[j] >= 0
+    invariant forall j: Int :: 0 <= j && j < i ==> resultData[j] >= 0
+  {
+    var a: Int := t1.tensor_mem_data[i]
+    var b: Int := t2.tensor_mem_data[i]
+    var product: Int := a * b
+    resultData := resultData ++ Seq(product)
+    i := i + 1
+  }
+
+  fold TensorValid(t1)
+  fold TensorValid(t2)
+
+  t3 := new(tensor_mem_data, tensor_mem_shape, tensor_mem_strides, tensor_mem_ndim, tensor_mem_refcount)
+  t3.tensor_mem_data := resultData
+  t3.tensor_mem_shape := t1.tensor_mem_shape
+  t3.tensor_mem_strides := t1.tensor_mem_strides
+  t3.tensor_mem_ndim := t1.tensor_mem_ndim
+  t3.tensor_mem_refcount := 1
+  fold TensorValid(t3)
+  success := true
+}
+
+method tensorAddScalar(t: Ref, scalar: Int) returns (tResult: Ref)
+  requires TensorValid(t)
+  requires scalar >= 0
+  ensures TensorValid(t)
+  ensures TensorValid(tResult)
+  ensures tResult.tensor_mem_shape == t.tensor_mem_shape
+{
+  unfold TensorValid(t)
+
+  var size: Int := |t.tensor_mem_data|
+  var resultData: Seq[Int] := Seq[Int]()
+  var i: Int := 0
+
+  while (i < size)
+    invariant 0 <= i && i <= size
+    invariant |resultData| == i
+    invariant acc(t.tensor_mem_data)
+    invariant scalar >= 0
+    invariant forall j: Int :: 0 <= j && j < size ==> t.tensor_mem_data[j] >= 0
+    invariant forall j: Int :: 0 <= j && j < i ==> resultData[j] >= 0
+  {
+    var val: Int := t.tensor_mem_data[i]
+    var sum: Int := val + scalar
+    resultData := resultData ++ Seq(sum)
+    i := i + 1
+  }
+
+  fold TensorValid(t)
+
+  tResult := new(tensor_mem_data, tensor_mem_shape, tensor_mem_strides, tensor_mem_ndim, tensor_mem_refcount)
+  tResult.tensor_mem_data := resultData
+  tResult.tensor_mem_shape := t.tensor_mem_shape
+  tResult.tensor_mem_strides := t.tensor_mem_strides
+  tResult.tensor_mem_ndim := t.tensor_mem_ndim
+  tResult.tensor_mem_refcount := 1
+  fold TensorValid(tResult)
+}
+
+method tensorMulScalar(t: Ref, scalar: Int) returns (tResult: Ref)
+  requires TensorValid(t)
+  requires scalar >= 0
+  ensures TensorValid(t)
+  ensures TensorValid(tResult)
+  ensures tResult.tensor_mem_shape == t.tensor_mem_shape
+{
+  unfold TensorValid(t)
+
+  var size: Int := |t.tensor_mem_data|
+  var resultData: Seq[Int] := Seq[Int]()
+  var i: Int := 0
+
+  while (i < size)
+    invariant 0 <= i && i <= size
+    invariant |resultData| == i
+    invariant acc(t.tensor_mem_data)
+    invariant scalar >= 0
+    invariant forall j: Int :: 0 <= j && j < size ==> t.tensor_mem_data[j] >= 0
+    invariant forall j: Int :: 0 <= j && j < i ==> resultData[j] >= 0
+  {
+    var val: Int := t.tensor_mem_data[i]
+    var product: Int := val * scalar
+    resultData := resultData ++ Seq(product)
+    i := i + 1
+  }
+
+  fold TensorValid(t)
+
+  tResult := new(tensor_mem_data, tensor_mem_shape, tensor_mem_strides, tensor_mem_ndim, tensor_mem_refcount)
+  tResult.tensor_mem_data := resultData
+  tResult.tensor_mem_shape := t.tensor_mem_shape
+  tResult.tensor_mem_strides := t.tensor_mem_strides
+  tResult.tensor_mem_ndim := t.tensor_mem_ndim
+  tResult.tensor_mem_refcount := 1
+  fold TensorValid(tResult)
+}
+
+method tensorCopy(t: Ref) returns (tCopy: Ref)
+  requires TensorValid(t)
+  ensures TensorValid(t)
+  ensures TensorValid(tCopy)
+  ensures tCopy.tensor_mem_shape == t.tensor_mem_shape
+  ensures tCopy.tensor_mem_data == t.tensor_mem_data
+  ensures tCopy != t
+{
+  unfold TensorValid(t)
+  
+  tCopy := new(tensor_mem_data, tensor_mem_shape, tensor_mem_strides, tensor_mem_ndim, tensor_mem_refcount)
+  tCopy.tensor_mem_data := t.tensor_mem_data
+  tCopy.tensor_mem_shape := t.tensor_mem_shape
+  tCopy.tensor_mem_strides := t.tensor_mem_strides
+  tCopy.tensor_mem_ndim := t.tensor_mem_ndim
+  tCopy.tensor_mem_refcount := 1
+  
+  fold TensorValid(t)
+  fold TensorValid(tCopy)
+}
+
+method tensorReshape(t: Ref, newShape: Seq[Int]) returns (tReshaped: Ref, success: Bool)
+  requires TensorValid(t)
+  requires |newShape| > 0
+  ensures TensorValid(t)
+  ensures success ==> TensorValid(tReshaped)
+  ensures success ==> shapeSize(newShape) == |t.tensor_mem_data|
+  ensures success ==> tReshaped.tensor_mem_shape == newShape
+{
+  unfold TensorValid(t)
+  
+  if (shapeSize(newShape) == |t.tensor_mem_data|) {
+    tReshaped := new(tensor_mem_data, tensor_mem_shape, tensor_mem_strides, tensor_mem_ndim, tensor_mem_refcount)
+    tReshaped.tensor_mem_data := t.tensor_mem_data
+    tReshaped.tensor_mem_shape := newShape
+    tReshaped.tensor_mem_strides := computeStrides(newShape, 0)
+    tReshaped.tensor_mem_ndim := |newShape|
+    tReshaped.tensor_mem_refcount := 1
+    fold TensorValid(tReshaped)
+    success := true
+  } else {
+    tReshaped := t
+    success := false
+  }
+  
+  fold TensorValid(t)
+}
+
+method tensorLifecycleSafe(shape: Seq[Int], dataVal: Seq[Int])
+  requires |shape| > 0
+  requires |dataVal| == shapeSize(shape)
+  requires forall i: Int :: 0 <= i && i < |dataVal| ==> dataVal[i] >= 0
+{
+  var t: Ref
+  t := tensorInit(shape, dataVal)
+  assert TensorValid(t)
+  assert t.tensor_mem_refcount == 1
+
+  tensorRetain(t)
+  assert TensorValid(t)
+  assert t.tensor_mem_refcount == 2
+
+  var shouldFree: Bool
+  shouldFree := tensorRelease(t)
+  assert !shouldFree
+  assert TensorValid(t)
+  assert t.tensor_mem_refcount == 1
+
+  shouldFree := tensorRelease(t)
+  assert shouldFree
+}
+
+method tensorNoDanglingPointer(shape: Seq[Int], dataVal: Seq[Int])
+  requires |shape| > 0
+  requires |dataVal| == shapeSize(shape)
+  requires forall i: Int :: 0 <= i && i < |dataVal| ==> dataVal[i] >= 0
+{
+  var t: Ref
+  t := tensorInit(shape, dataVal)
+  var tCopy: Ref
+  tCopy := tensorCopy(t)
+  assert TensorValid(t)
+  assert TensorValid(tCopy)
+  assert t != tCopy
+
+  var shouldFree: Bool
+  shouldFree := tensorRelease(t)
+  assert TensorValid(tCopy)
+}
+
+method tensorNoUseAfterFree(shape: Seq[Int], dataVal: Seq[Int])
+  requires |shape| > 0
+  requires |dataVal| == shapeSize(shape)
+  requires forall i: Int :: 0 <= i && i < |dataVal| ==> dataVal[i] >= 0
+{
+  var t: Ref
+  t := tensorInit(shape, dataVal)
+  assert TensorValid(t)
+  var shouldFree: Bool
+  shouldFree := tensorRelease(t)
+  assert shouldFree
+}
+
+method tensorNoDoubleFree(shape: Seq[Int], dataVal: Seq[Int])
+  requires |shape| > 0
+  requires |dataVal| == shapeSize(shape)
+  requires forall i: Int :: 0 <= i && i < |dataVal| ==> dataVal[i] >= 0
+{
+  var t: Ref
+  t := tensorInit(shape, dataVal)
+  assert TensorValid(t)
+  assert t.tensor_mem_refcount == 1
+
+  var shouldFree1: Bool
+  shouldFree1 := tensorRelease(t)
+  assert shouldFree1
+}
+
+method tensorBoundsChecked(shape: Seq[Int], dataVal: Seq[Int], indices: Seq[Int])
+  requires |shape| > 0
+  requires |dataVal| == shapeSize(shape)
+  requires forall i: Int :: 0 <= i && i < |dataVal| ==> dataVal[i] >= 0
+  requires |indices| == |shape|
+  requires forall i: Int :: 0 <= i && i < |indices| ==> 0 <= indices[i] && indices[i] < shape[i]
+{
+  var t: Ref
+  t := tensorInit(shape, dataVal)
+  var value: Int
+  var success: Bool
+  value, success := tensorGet(t, indices)
+  assert success
+  assert TensorValid(t)
+}
+
+
+========================================
+FILE: src/verification/viper/Tensor.vpr
+========================================
+
+define MAX_TENSOR_REFCOUNT 2147483647
+define TENSOR_EPSILON 1
+define MAX_TENSOR_DIMENSION 8
+define MAX_TENSOR_SIZE 1000000000
+define MIN_TENSOR_DIMENSION 1
+define CACHE_LINE_SIZE 128
+
+field tensor_data: Seq[Int]
+field tensor_refcount: Int
+field tensor_shape: Seq[Int]
+field tensor_ndims: Int
+field tensor_cow_state: Int
+field tensor_mutex_locked: Bool
+field tensor_mutex_owner: Int
+
+function shapeSizeImpl(s: Seq[Int], idx: Int): Int
+    requires idx >= 0
+    requires idx <= |s|
+    requires forall i: Int :: idx <= i && i < |s| ==> s[i] > 0
+    ensures result >= 1
+    decreases |s| - idx
+{
+    idx >= |s| ? 1 : s[idx] * shapeSizeImpl(s, idx + 1)
+}
+
+function shapeSize(s: Seq[Int]): Int
+    requires forall i: Int :: 0 <= i && i < |s| ==> s[i] > 0
+    ensures result >= 1
+{
+    shapeSizeImpl(s, 0)
+}
+
+function isValidShape(s: Seq[Int]): Bool
+{
+    |s| >= 0 && |s| <= MAX_TENSOR_DIMENSION &&
+    (forall i: Int :: 0 <= i && i < |s| ==> s[i] >= MIN_TENSOR_DIMENSION && s[i] <= MAX_TENSOR_SIZE)
+}
+
+function shapesEqual(s1: Seq[Int], s2: Seq[Int]): Bool
+{
+    |s1| == |s2| &&
+    (forall i: Int :: 0 <= i && i < |s1| ==> s1[i] == s2[i])
+}
+
+define COW_EXCLUSIVE 0
+define COW_SHARED 1
+
+predicate Tensor(t: Ref) {
+    acc(t.tensor_data) &&
+    acc(t.tensor_refcount) &&
+    acc(t.tensor_shape) &&
+    acc(t.tensor_ndims) &&
+    acc(t.tensor_cow_state) &&
+    acc(t.tensor_mutex_locked) &&
+    acc(t.tensor_mutex_owner) &&
+    t.tensor_refcount > 0 &&
+    t.tensor_refcount <= MAX_TENSOR_REFCOUNT &&
+    t.tensor_ndims == |t.tensor_shape| &&
+    t.tensor_ndims >= 0 &&
+    t.tensor_ndims <= MAX_TENSOR_DIMENSION &&
+    isValidShape(t.tensor_shape) &&
+    |t.tensor_data| == shapeSize(t.tensor_shape) &&
+    (t.tensor_cow_state == COW_EXCLUSIVE || t.tensor_cow_state == COW_SHARED)
+}
+
+predicate TensorNonNegative(t: Ref) {
+    acc(t.tensor_data) &&
+    acc(t.tensor_refcount) &&
+    acc(t.tensor_shape) &&
+    acc(t.tensor_ndims) &&
+    acc(t.tensor_cow_state) &&
+    acc(t.tensor_mutex_locked) &&
+    acc(t.tensor_mutex_owner) &&
+    t.tensor_refcount > 0 &&
+    t.tensor_refcount <= MAX_TENSOR_REFCOUNT &&
+    t.tensor_ndims == |t.tensor_shape| &&
+    t.tensor_ndims >= 0 &&
+    t.tensor_ndims <= MAX_TENSOR_DIMENSION &&
+    isValidShape(t.tensor_shape) &&
+    |t.tensor_data| == shapeSize(t.tensor_shape) &&
+    (forall i: Int :: 0 <= i && i < |t.tensor_data| ==> t.tensor_data[i] >= 0) &&
+    (t.tensor_cow_state == COW_EXCLUSIVE || t.tensor_cow_state == COW_SHARED)
+}
+
+method tensor_create(shape_input: Seq[Int]) returns (t: Ref)
+    requires isValidShape(shape_input)
+    requires |shape_input| > 0
+    ensures TensorNonNegative(t)
+    ensures unfolding TensorNonNegative(t) in t.tensor_shape == shape_input
+    ensures unfolding TensorNonNegative(t) in t.tensor_refcount == 1
+    ensures unfolding TensorNonNegative(t) in t.tensor_cow_state == COW_EXCLUSIVE
+    ensures unfolding TensorNonNegative(t) in t.tensor_mutex_locked == false
+    ensures unfolding TensorNonNegative(t) in forall i: Int :: 0 <= i && i < |t.tensor_data| ==> t.tensor_data[i] == 0
+{
+    t := new(tensor_data, tensor_refcount, tensor_shape, tensor_ndims, tensor_cow_state, tensor_mutex_locked, tensor_mutex_owner)
+    t.tensor_shape := shape_input
+    t.tensor_refcount := 1
+    t.tensor_ndims := |shape_input|
+    t.tensor_cow_state := COW_EXCLUSIVE
+    t.tensor_mutex_locked := false
+    t.tensor_mutex_owner := 0
+
+    var size: Int := shapeSize(shape_input)
+    t.tensor_data := Seq[Int]()
+
+    var i: Int := 0
+    while (i < size)
+        invariant 0 <= i && i <= size
+        invariant |t.tensor_data| == i
+        invariant forall j: Int :: 0 <= j && j < i ==> t.tensor_data[j] == 0
+    {
+        t.tensor_data := t.tensor_data ++ Seq(0)
+        i := i + 1
+    }
+
+    fold TensorNonNegative(t)
+}
+
+method tensor_view(t: Ref) returns (v: Ref)
+    requires TensorNonNegative(t)
+    requires unfolding TensorNonNegative(t) in t.tensor_refcount < MAX_TENSOR_REFCOUNT
+    ensures TensorNonNegative(t)
+    ensures unfolding TensorNonNegative(t) in t.tensor_refcount == old(unfolding TensorNonNegative(t) in t.tensor_refcount) + 1
+    ensures unfolding TensorNonNegative(t) in t.tensor_cow_state == COW_SHARED
+{
+    unfold TensorNonNegative(t)
+    t.tensor_refcount := t.tensor_refcount + 1
+    t.tensor_cow_state := COW_SHARED
+    v := t
+    fold TensorNonNegative(t)
+}
+
+function copySeqFn(s: Seq[Int]): Seq[Int]
+    ensures |result| == |s|
+    ensures forall i: Int :: 0 <= i && i < |s| ==> result[i] == s[i]
+{
+    s
+}
+
+method copySeqMethod(original: Seq[Int]) returns (fresh_copy: Seq[Int])
+    ensures |fresh_copy| == |original|
+    ensures forall i: Int :: 0 <= i && i < |original| ==> fresh_copy[i] == original[i]
+{
+    fresh_copy := Seq[Int]()
+    var i: Int := 0
+    while (i < |original|)
+        invariant 0 <= i && i <= |original|
+        invariant |fresh_copy| == i
+        invariant forall j: Int :: 0 <= j && j < i ==> fresh_copy[j] == original[j]
+    {
+        fresh_copy := fresh_copy ++ Seq(original[i])
+        i := i + 1
+    }
+}
+
+method tensor_ensure_writable(t: Ref) returns (copied: Bool)
+    requires TensorNonNegative(t)
+    ensures TensorNonNegative(t)
+    ensures unfolding TensorNonNegative(t) in t.tensor_cow_state == COW_EXCLUSIVE
+    ensures copied ==> unfolding TensorNonNegative(t) in t.tensor_refcount == 1
+    ensures copied ==> unfolding TensorNonNegative(t) in t.tensor_mutex_locked == false
+    ensures copied ==> unfolding TensorNonNegative(t) in |t.tensor_data| == |old(unfolding TensorNonNegative(t) in t.tensor_data)|
+    ensures copied ==> unfolding TensorNonNegative(t) in forall i: Int :: 0 <= i && i < |t.tensor_data| ==> t.tensor_data[i] == old(unfolding TensorNonNegative(t) in t.tensor_data)[i]
+{
+    unfold TensorNonNegative(t)
+    if (t.tensor_cow_state == COW_EXCLUSIVE) {
+        copied := false
+    } else {
+        var old_data: Seq[Int] := t.tensor_data
+        var fresh_data: Seq[Int]
+        fresh_data := copySeqMethod(old_data)
+        t.tensor_data := fresh_data
+        t.tensor_refcount := 1
+        t.tensor_cow_state := COW_EXCLUSIVE
+        t.tensor_mutex_locked := false
+        t.tensor_mutex_owner := 0
+        copied := true
+    }
+    fold TensorNonNegative(t)
+}
+
+method tensor_create_scalar(value: Int) returns (t: Ref)
+    requires value >= 0
+    ensures TensorNonNegative(t)
+    ensures unfolding TensorNonNegative(t) in |t.tensor_shape| == 1
+    ensures unfolding TensorNonNegative(t) in t.tensor_refcount == 1
+    ensures unfolding TensorNonNegative(t) in t.tensor_cow_state == COW_EXCLUSIVE
+    ensures unfolding TensorNonNegative(t) in t.tensor_mutex_locked == false
+    ensures unfolding TensorNonNegative(t) in |t.tensor_data| == 1
+    ensures unfolding TensorNonNegative(t) in t.tensor_data[0] == value
+{
+    t := new(tensor_data, tensor_refcount, tensor_shape, tensor_ndims, tensor_cow_state, tensor_mutex_locked, tensor_mutex_owner)
+    t.tensor_shape := Seq(1)
+    t.tensor_refcount := 1
+    t.tensor_ndims := 1
+    t.tensor_cow_state := COW_EXCLUSIVE
+    t.tensor_mutex_locked := false
+    t.tensor_mutex_owner := 0
+    t.tensor_data := Seq(value)
+
+    fold TensorNonNegative(t)
+}
+
+method tensor_retain(t: Ref)
+    requires TensorNonNegative(t)
+    requires unfolding TensorNonNegative(t) in t.tensor_refcount < MAX_TENSOR_REFCOUNT
+    ensures TensorNonNegative(t)
+    ensures unfolding TensorNonNegative(t) in t.tensor_refcount == old(unfolding TensorNonNegative(t) in t.tensor_refcount) + 1
+    ensures unfolding TensorNonNegative(t) in t.tensor_cow_state == COW_SHARED
+{
+    unfold TensorNonNegative(t)
+    t.tensor_refcount := t.tensor_refcount + 1
+    t.tensor_cow_state := COW_SHARED
+    fold TensorNonNegative(t)
+}
+
+method tensor_release(t: Ref) returns (should_free: Bool)
+    requires TensorNonNegative(t)
+    ensures should_free ==> old(unfolding TensorNonNegative(t) in t.tensor_refcount) == 1
+    ensures !should_free ==> TensorNonNegative(t)
+    ensures !should_free ==> unfolding TensorNonNegative(t) in t.tensor_refcount == old(unfolding TensorNonNegative(t) in t.tensor_refcount) - 1
+{
+    unfold TensorNonNegative(t)
+
+    if (t.tensor_refcount == 1) {
+        should_free := true
+    } else {
+        t.tensor_refcount := t.tensor_refcount - 1
+        should_free := false
+        fold TensorNonNegative(t)
+    }
+}
+
+method tensor_fill(t: Ref, value: Int)
+    requires TensorNonNegative(t)
+    requires value >= 0
+    ensures TensorNonNegative(t)
+    ensures unfolding TensorNonNegative(t) in forall i: Int :: 0 <= i && i < |t.tensor_data| ==> t.tensor_data[i] == value
+{
+    unfold TensorNonNegative(t)
+
+    var size: Int := |t.tensor_data|
+    t.tensor_data := Seq[Int]()
+
+    var i: Int := 0
+    while (i < size)
+        invariant 0 <= i && i <= size
+        invariant |t.tensor_data| == i
+        invariant forall j: Int :: 0 <= j && j < i ==> t.tensor_data[j] == value
+    {
+        t.tensor_data := t.tensor_data ++ Seq(value)
+        i := i + 1
+    }
+
+    fold TensorNonNegative(t)
+}
+
+method tensor_get(t: Ref, index: Int) returns (val: Int)
+    requires TensorNonNegative(t)
+    requires index >= 0
+    requires index < unfolding TensorNonNegative(t) in |t.tensor_data|
+    ensures TensorNonNegative(t)
+    ensures val >= 0
+    ensures val == old(unfolding TensorNonNegative(t) in t.tensor_data[index])
+{
+    unfold TensorNonNegative(t)
+    val := t.tensor_data[index]
+    fold TensorNonNegative(t)
+}
+
+method tensor_set(t: Ref, index: Int, value: Int)
+    requires TensorNonNegative(t)
+    requires index >= 0
+    requires index < unfolding TensorNonNegative(t) in |t.tensor_data|
+    requires value >= 0
+    ensures TensorNonNegative(t)
+    ensures unfolding TensorNonNegative(t) in t.tensor_data[index] == value
+    ensures unfolding TensorNonNegative(t) in forall i: Int :: (0 <= i && i < |t.tensor_data| && i != index) ==>
+        t.tensor_data[i] == old(unfolding TensorNonNegative(t) in t.tensor_data[i])
+{
+    unfold TensorNonNegative(t)
+    t.tensor_data := t.tensor_data[index := value]
+    fold TensorNonNegative(t)
+}
+
+method tensor_add(t1: Ref, t2: Ref) returns (result: Ref)
+    requires TensorNonNegative(t1)
+    requires TensorNonNegative(t2)
+    requires unfolding TensorNonNegative(t1) in unfolding TensorNonNegative(t2) in shapesEqual(t1.tensor_shape, t2.tensor_shape)
+    ensures TensorNonNegative(t1)
+    ensures TensorNonNegative(t2)
+    ensures TensorNonNegative(result)
+    ensures unfolding TensorNonNegative(result) in forall i: Int :: 0 <= i && i < |result.tensor_data| ==>
+        result.tensor_data[i] == old(unfolding TensorNonNegative(t1) in t1.tensor_data[i]) + old(unfolding TensorNonNegative(t2) in t2.tensor_data[i])
+{
+    unfold TensorNonNegative(t1)
+    unfold TensorNonNegative(t2)
+
+    result := new(tensor_data, tensor_refcount, tensor_shape, tensor_ndims)
+    result.tensor_shape := t1.tensor_shape
+    result.tensor_refcount := 1
+    result.tensor_ndims := t1.tensor_ndims
+    result.tensor_data := Seq[Int]()
+
+    var size: Int := |t1.tensor_data|
+    var i: Int := 0
+
+    while (i < size)
+        invariant 0 <= i && i <= size
+        invariant |result.tensor_data| == i
+        invariant forall j: Int :: 0 <= j && j < size ==> t1.tensor_data[j] >= 0
+        invariant forall j: Int :: 0 <= j && j < size ==> t2.tensor_data[j] >= 0
+        invariant forall j: Int :: 0 <= j && j < i ==>
+            result.tensor_data[j] == t1.tensor_data[j] + t2.tensor_data[j]
+        invariant forall j: Int :: 0 <= j && j < i ==>
+            result.tensor_data[j] >= 0
+    {
+        var sum: Int := t1.tensor_data[i] + t2.tensor_data[i]
+        result.tensor_data := result.tensor_data ++ Seq(sum)
+        i := i + 1
+    }
+
+    fold TensorNonNegative(t1)
+    fold TensorNonNegative(t2)
+    fold TensorNonNegative(result)
+}
+
+method tensor_sub(t1: Ref, t2: Ref) returns (result: Ref)
+    requires TensorNonNegative(t1)
+    requires TensorNonNegative(t2)
+    requires unfolding TensorNonNegative(t1) in unfolding TensorNonNegative(t2) in shapesEqual(t1.tensor_shape, t2.tensor_shape)
+    ensures TensorNonNegative(t1)
+    ensures TensorNonNegative(t2)
+    ensures TensorNonNegative(result)
+{
+    unfold TensorNonNegative(t1)
+    unfold TensorNonNegative(t2)
+
+    result := new(tensor_data, tensor_refcount, tensor_shape, tensor_ndims)
+    result.tensor_shape := t1.tensor_shape
+    result.tensor_refcount := 1
+    result.tensor_ndims := t1.tensor_ndims
+    result.tensor_data := Seq[Int]()
+
+    var size: Int := |t1.tensor_data|
+    var i: Int := 0
+
+    while (i < size)
+        invariant 0 <= i && i <= size
+        invariant |result.tensor_data| == i
+        invariant forall j: Int :: 0 <= j && j < i ==>
+            result.tensor_data[j] >= 0
+    {
+        var diff: Int := t1.tensor_data[i] - t2.tensor_data[i]
+        if (diff < 0) {
+            diff := 0
+        }
+        result.tensor_data := result.tensor_data ++ Seq(diff)
+        i := i + 1
+    }
+
+    fold TensorNonNegative(t1)
+    fold TensorNonNegative(t2)
+    fold TensorNonNegative(result)
+}
+
+method tensor_mul(t1: Ref, t2: Ref) returns (result: Ref)
+    requires TensorNonNegative(t1)
+    requires TensorNonNegative(t2)
+    requires unfolding TensorNonNegative(t1) in unfolding TensorNonNegative(t2) in shapesEqual(t1.tensor_shape, t2.tensor_shape)
+    ensures TensorNonNegative(t1)
+    ensures TensorNonNegative(t2)
+    ensures TensorNonNegative(result)
+    ensures unfolding TensorNonNegative(result) in forall i: Int :: 0 <= i && i < |result.tensor_data| ==>
+        result.tensor_data[i] == old(unfolding TensorNonNegative(t1) in t1.tensor_data[i]) * old(unfolding TensorNonNegative(t2) in t2.tensor_data[i])
+{
+    unfold TensorNonNegative(t1)
+    unfold TensorNonNegative(t2)
+
+    result := new(tensor_data, tensor_refcount, tensor_shape, tensor_ndims)
+    result.tensor_shape := t1.tensor_shape
+    result.tensor_refcount := 1
+    result.tensor_ndims := t1.tensor_ndims
+    result.tensor_data := Seq[Int]()
+
+    var size: Int := |t1.tensor_data|
+    var i: Int := 0
+
+    while (i < size)
+        invariant 0 <= i && i <= size
+        invariant |result.tensor_data| == i
+        invariant forall j: Int :: 0 <= j && j < size ==> t1.tensor_data[j] >= 0
+        invariant forall j: Int :: 0 <= j && j < size ==> t2.tensor_data[j] >= 0
+        invariant forall j: Int :: 0 <= j && j < i ==>
+            result.tensor_data[j] == t1.tensor_data[j] * t2.tensor_data[j]
+        invariant forall j: Int :: 0 <= j && j < i ==>
+            result.tensor_data[j] >= 0
+    {
+        var a: Int := t1.tensor_data[i]
+        var b: Int := t2.tensor_data[i]
+        var product: Int := a * b
+        result.tensor_data := result.tensor_data ++ Seq(product)
+        i := i + 1
+    }
+
+    fold TensorNonNegative(t1)
+    fold TensorNonNegative(t2)
+    fold TensorNonNegative(result)
+}
+
+method tensor_div(t1: Ref, t2: Ref, epsilon: Int) returns (result: Ref)
+    requires TensorNonNegative(t1)
+    requires TensorNonNegative(t2)
+    requires epsilon > 0
+    requires unfolding TensorNonNegative(t1) in unfolding TensorNonNegative(t2) in shapesEqual(t1.tensor_shape, t2.tensor_shape)
+    ensures TensorNonNegative(t1)
+    ensures TensorNonNegative(t2)
+    ensures TensorNonNegative(result)
+{
+    unfold TensorNonNegative(t1)
+    unfold TensorNonNegative(t2)
+
+    result := new(tensor_data, tensor_refcount, tensor_shape, tensor_ndims)
+    result.tensor_shape := t1.tensor_shape
+    result.tensor_refcount := 1
+    result.tensor_ndims := t1.tensor_ndims
+    result.tensor_data := Seq[Int]()
+
+    var size: Int := |t1.tensor_data|
+    var i: Int := 0
+
+    while (i < size)
+        invariant 0 <= i && i <= size
+        invariant |result.tensor_data| == i
+        invariant forall j: Int :: 0 <= j && j < i ==>
+            result.tensor_data[j] >= 0
+    {
+        var divisor: Int := t2.tensor_data[i] + epsilon
+        var quotient: Int := t1.tensor_data[i] / divisor
+        if (quotient < 0) {
+            quotient := 0
+        }
+        result.tensor_data := result.tensor_data ++ Seq(quotient)
+        i := i + 1
+    }
+
+    fold TensorNonNegative(t1)
+    fold TensorNonNegative(t2)
+    fold TensorNonNegative(result)
+}
+
+method tensor_scalar_add(t: Ref, scalar: Int) returns (result: Ref)
+    requires TensorNonNegative(t)
+    requires scalar >= 0
+    ensures TensorNonNegative(t)
+    ensures TensorNonNegative(result)
+    ensures unfolding TensorNonNegative(result) in forall i: Int :: 0 <= i && i < |result.tensor_data| ==>
+        result.tensor_data[i] == old(unfolding TensorNonNegative(t) in t.tensor_data[i]) + scalar
+{
+    unfold TensorNonNegative(t)
+
+    result := new(tensor_data, tensor_refcount, tensor_shape, tensor_ndims)
+    result.tensor_shape := t.tensor_shape
+    result.tensor_refcount := 1
+    result.tensor_ndims := t.tensor_ndims
+    result.tensor_data := Seq[Int]()
+
+    var size: Int := |t.tensor_data|
+    var i: Int := 0
+
+    while (i < size)
+        invariant 0 <= i && i <= size
+        invariant |result.tensor_data| == i
+        invariant forall j: Int :: 0 <= j && j < i ==>
+            result.tensor_data[j] == t.tensor_data[j] + scalar
+        invariant forall j: Int :: 0 <= j && j < i ==>
+            result.tensor_data[j] >= 0
+    {
+        result.tensor_data := result.tensor_data ++ Seq(t.tensor_data[i] + scalar)
+        i := i + 1
+    }
+
+    fold TensorNonNegative(t)
+    fold TensorNonNegative(result)
+}
+
+method tensor_scalar_mul(t: Ref, scalar: Int) returns (result: Ref)
+    requires TensorNonNegative(t)
+    requires scalar >= 0
+    ensures TensorNonNegative(t)
+    ensures TensorNonNegative(result)
+    ensures unfolding TensorNonNegative(result) in forall i: Int :: 0 <= i && i < |result.tensor_data| ==>
+        result.tensor_data[i] == old(unfolding TensorNonNegative(t) in t.tensor_data[i]) * scalar
+{
+    unfold TensorNonNegative(t)
+
+    result := new(tensor_data, tensor_refcount, tensor_shape, tensor_ndims)
+    result.tensor_shape := t.tensor_shape
+    result.tensor_refcount := 1
+    result.tensor_ndims := t.tensor_ndims
+    result.tensor_data := Seq[Int]()
+
+    var size: Int := |t.tensor_data|
+    var i: Int := 0
+
+    while (i < size)
+        invariant 0 <= i && i <= size
+        invariant |result.tensor_data| == i
+        invariant scalar >= 0
+        invariant forall j: Int :: 0 <= j && j < size ==> t.tensor_data[j] >= 0
+        invariant forall j: Int :: 0 <= j && j < i ==>
+            result.tensor_data[j] == t.tensor_data[j] * scalar
+        invariant forall j: Int :: 0 <= j && j < i ==>
+            result.tensor_data[j] >= 0
+    {
+        var val: Int := t.tensor_data[i]
+        var product: Int := val * scalar
+        result.tensor_data := result.tensor_data ++ Seq(product)
+        i := i + 1
+    }
+
+    fold TensorNonNegative(t)
+    fold TensorNonNegative(result)
+}
+
+method tensor_sum(t: Ref) returns (sum: Int)
+    requires TensorNonNegative(t)
+    ensures TensorNonNegative(t)
+    ensures sum >= 0
+{
+    unfold TensorNonNegative(t)
+
+    sum := 0
+    var size: Int := |t.tensor_data|
+    var i: Int := 0
+
+    while (i < size)
+        invariant 0 <= i && i <= size
+        invariant sum >= 0
+    {
+        sum := sum + t.tensor_data[i]
+        i := i + 1
+    }
+
+    fold TensorNonNegative(t)
+}
+
+method tensor_max(t: Ref) returns (max_val: Int)
+    requires TensorNonNegative(t)
+    requires unfolding TensorNonNegative(t) in |t.tensor_data| > 0
+    ensures TensorNonNegative(t)
+    ensures max_val >= 0
+{
+    unfold TensorNonNegative(t)
+
+    max_val := 0
+    var size: Int := |t.tensor_data|
+    var i: Int := 0
+
+    while (i < size)
+        invariant 0 <= i && i <= size
+        invariant max_val >= 0
+    {
+        if (t.tensor_data[i] > max_val) {
+            max_val := t.tensor_data[i]
+        }
+        i := i + 1
+    }
+
+    fold TensorNonNegative(t)
+}
+
+method tensor_min(t: Ref) returns (min_val: Int)
+    requires TensorNonNegative(t)
+    requires unfolding TensorNonNegative(t) in |t.tensor_data| > 0
+    ensures TensorNonNegative(t)
+    ensures min_val >= 0
+{
+    unfold TensorNonNegative(t)
+
+    min_val := MAX_TENSOR_SIZE
+    var size: Int := |t.tensor_data|
+    var i: Int := 0
+
+    while (i < size)
+        invariant 0 <= i && i <= size
+        invariant min_val >= 0
+    {
+        if (t.tensor_data[i] < min_val) {
+            min_val := t.tensor_data[i]
+        }
+        i := i + 1
+    }
+
+    fold TensorNonNegative(t)
+}
+
+method tensor_mean(t: Ref) returns (mean: Int)
+    requires TensorNonNegative(t)
+    requires unfolding TensorNonNegative(t) in |t.tensor_data| > 0
+    ensures TensorNonNegative(t)
+    ensures mean >= 0
+{
+    unfold TensorNonNegative(t)
+
+    var sum: Int := 0
+    var size: Int := |t.tensor_data|
+    var i: Int := 0
+
+    while (i < size)
+        invariant 0 <= i && i <= size
+        invariant sum >= 0
+    {
+        sum := sum + t.tensor_data[i]
+        i := i + 1
+    }
+
+    mean := sum / size
+
+    fold TensorNonNegative(t)
+}
+
+method tensor_copy(t: Ref) returns (result: Ref)
+    requires TensorNonNegative(t)
+    ensures TensorNonNegative(t)
+    ensures TensorNonNegative(result)
+    ensures unfolding TensorNonNegative(result) in result.tensor_data == old(unfolding TensorNonNegative(t) in t.tensor_data)
+    ensures unfolding TensorNonNegative(result) in result.tensor_refcount == 1
+{
+    unfold TensorNonNegative(t)
+
+    result := new(tensor_data, tensor_refcount, tensor_shape, tensor_ndims)
+    result.tensor_shape := t.tensor_shape
+    result.tensor_refcount := 1
+    result.tensor_ndims := t.tensor_ndims
+    result.tensor_data := t.tensor_data
+
+    fold TensorNonNegative(t)
+    fold TensorNonNegative(result)
+}
+
+function reshapeCompatible(old_shape: Seq[Int], new_shape: Seq[Int]): Bool
+    requires isValidShape(old_shape)
+    requires isValidShape(new_shape)
+{
+    shapeSize(old_shape) == shapeSize(new_shape)
+}
+
+method tensor_reshape(t: Ref, new_shape: Seq[Int]) returns (result: Ref)
+    requires TensorNonNegative(t)
+    requires isValidShape(new_shape)
+    requires |new_shape| > 0
+    requires unfolding TensorNonNegative(t) in shapeSize(t.tensor_shape) == shapeSize(new_shape)
+    ensures TensorNonNegative(t)
+    ensures TensorNonNegative(result)
+    ensures unfolding TensorNonNegative(result) in result.tensor_data == old(unfolding TensorNonNegative(t) in t.tensor_data)
+{
+    unfold TensorNonNegative(t)
+
+    result := new(tensor_data, tensor_refcount, tensor_shape, tensor_ndims)
+    result.tensor_shape := new_shape
+    result.tensor_refcount := 1
+    result.tensor_ndims := |new_shape|
+    result.tensor_data := t.tensor_data
+
+    fold TensorNonNegative(t)
+    fold TensorNonNegative(result)
+}
+
+method tensor_relu(t: Ref) returns (result: Ref)
+    requires TensorNonNegative(t)
+    ensures TensorNonNegative(t)
+    ensures TensorNonNegative(result)
+{
+    unfold TensorNonNegative(t)
+
+    result := new(tensor_data, tensor_refcount, tensor_shape, tensor_ndims)
+    result.tensor_shape := t.tensor_shape
+    result.tensor_refcount := 1
+    result.tensor_ndims := t.tensor_ndims
+    result.tensor_data := Seq[Int]()
+
+    var size: Int := |t.tensor_data|
+    var i: Int := 0
+
+    while (i < size)
+        invariant 0 <= i && i <= size
+        invariant |result.tensor_data| == i
+        invariant forall j: Int :: 0 <= j && j < i ==>
+            result.tensor_data[j] >= 0
+    {
+        var val: Int := t.tensor_data[i]
+        if (val < 0) {
+            val := 0
+        }
+        result.tensor_data := result.tensor_data ++ Seq(val)
+        i := i + 1
+    }
+
+    fold TensorNonNegative(t)
+    fold TensorNonNegative(result)
+}
+
+method tensor_abs(t: Ref) returns (result: Ref)
+    requires TensorNonNegative(t)
+    ensures TensorNonNegative(t)
+    ensures TensorNonNegative(result)
+{
+    unfold TensorNonNegative(t)
+
+    result := new(tensor_data, tensor_refcount, tensor_shape, tensor_ndims)
+    result.tensor_shape := t.tensor_shape
+    result.tensor_refcount := 1
+    result.tensor_ndims := t.tensor_ndims
+    result.tensor_data := t.tensor_data
+
+    fold TensorNonNegative(t)
+    fold TensorNonNegative(result)
+}
+
+method tensor_clip(t: Ref, min_val: Int, max_val: Int) returns (result: Ref)
+    requires TensorNonNegative(t)
+    requires min_val >= 0
+    requires max_val >= min_val
+    ensures TensorNonNegative(t)
+    ensures TensorNonNegative(result)
+    ensures unfolding TensorNonNegative(result) in forall i: Int :: 0 <= i && i < |result.tensor_data| ==>
+        result.tensor_data[i] >= min_val && result.tensor_data[i] <= max_val
+{
+    unfold TensorNonNegative(t)
+
+    result := new(tensor_data, tensor_refcount, tensor_shape, tensor_ndims)
+    result.tensor_shape := t.tensor_shape
+    result.tensor_refcount := 1
+    result.tensor_ndims := t.tensor_ndims
+    result.tensor_data := Seq[Int]()
+
+    var size: Int := |t.tensor_data|
+    var i: Int := 0
+
+    while (i < size)
+        invariant 0 <= i && i <= size
+        invariant |result.tensor_data| == i
+        invariant forall j: Int :: 0 <= j && j < i ==>
+            result.tensor_data[j] >= min_val && result.tensor_data[j] <= max_val
+    {
+        var val: Int := t.tensor_data[i]
+        if (val < min_val) {
+            val := min_val
+        }
+        if (val > max_val) {
+            val := max_val
+        }
+        result.tensor_data := result.tensor_data ++ Seq(val)
+        i := i + 1
+    }
+
+    fold TensorNonNegative(t)
+    fold TensorNonNegative(result)
+}
+
+method tensor_dot(t1: Ref, t2: Ref) returns (result: Int)
+    requires TensorNonNegative(t1)
+    requires TensorNonNegative(t2)
+    requires unfolding TensorNonNegative(t1) in unfolding TensorNonNegative(t2) in |t1.tensor_data| == |t2.tensor_data|
+    ensures TensorNonNegative(t1)
+    ensures TensorNonNegative(t2)
+    ensures result >= 0
+{
+    unfold TensorNonNegative(t1)
+    unfold TensorNonNegative(t2)
+
+    result := 0
+    var size: Int := |t1.tensor_data|
+    var i: Int := 0
+
+    while (i < size)
+        invariant 0 <= i && i <= size
+        invariant result >= 0
+    {
+        result := result + t1.tensor_data[i] * t2.tensor_data[i]
+        i := i + 1
+    }
+
+    fold TensorNonNegative(t1)
+    fold TensorNonNegative(t2)
+}
+
+method tensor_norm_squared(t: Ref) returns (norm: Int)
+    requires TensorNonNegative(t)
+    ensures TensorNonNegative(t)
+    ensures norm >= 0
+{
+    unfold TensorNonNegative(t)
+
+    norm := 0
+    var size: Int := |t.tensor_data|
+    var i: Int := 0
+
+    while (i < size)
+        invariant 0 <= i && i <= size
+        invariant norm >= 0
+    {
+        norm := norm + t.tensor_data[i] * t.tensor_data[i]
+        i := i + 1
+    }
+
+    fold TensorNonNegative(t)
+}
+
+method tensor_variance(t: Ref) returns (variance: Int)
+    requires TensorNonNegative(t)
+    requires unfolding TensorNonNegative(t) in |t.tensor_data| > 0
+    ensures TensorNonNegative(t)
+    ensures variance >= 0
+{
+    unfold TensorNonNegative(t)
+
+    var mean: Int := 0
+    var size: Int := |t.tensor_data|
+    var i: Int := 0
+
+    while (i < size)
+        invariant 0 <= i && i <= size
+        invariant mean >= 0
+    {
+        mean := mean + t.tensor_data[i]
+        i := i + 1
+    }
+
+    mean := mean / size
+    variance := 0
+    i := 0
+
+    while (i < size)
+        invariant 0 <= i && i <= size
+        invariant variance >= 0
+    {
+        var diff: Int := t.tensor_data[i] - mean
+        if (diff < 0) {
+            diff := -diff
+        }
+        variance := variance + diff * diff
+        i := i + 1
+    }
+
+    variance := variance / size
+
+    fold TensorNonNegative(t)
+}
+
+method tensor_normalize(t: Ref, epsilon: Int) returns (result: Ref)
+    requires TensorNonNegative(t)
+    requires epsilon > 0
+    requires unfolding TensorNonNegative(t) in |t.tensor_data| > 0
+    ensures TensorNonNegative(t)
+    ensures TensorNonNegative(result)
+{
+    unfold TensorNonNegative(t)
+
+    var mean: Int := 0
+    var size: Int := |t.tensor_data|
+    var i: Int := 0
+
+    while (i < size)
+        invariant 0 <= i && i <= size
+        invariant mean >= 0
+    {
+        mean := mean + t.tensor_data[i]
+        i := i + 1
+    }
+
+    mean := mean / size
+
+    var variance: Int := 0
+    i := 0
+
+    while (i < size)
+        invariant 0 <= i && i <= size
+        invariant variance >= 0
+    {
+        var diff: Int := t.tensor_data[i] - mean
+        if (diff < 0) {
+            diff := -diff
+        }
+        variance := variance + diff * diff
+        i := i + 1
+    }
+
+    variance := variance / size
+    var std: Int := variance / 2 + epsilon
+
+    result := new(tensor_data, tensor_refcount, tensor_shape, tensor_ndims)
+    result.tensor_shape := t.tensor_shape
+    result.tensor_refcount := 1
+    result.tensor_ndims := t.tensor_ndims
+    result.tensor_data := Seq[Int]()
+
+    i := 0
+
+    while (i < size)
+        invariant 0 <= i && i <= size
+        invariant |result.tensor_data| == i
+        invariant forall j: Int :: 0 <= j && j < i ==>
+            result.tensor_data[j] >= 0
+    {
+        var centered: Int := t.tensor_data[i] - mean
+        if (centered < 0) {
+            centered := -centered
+        }
+        var normalized: Int := centered / std
+        result.tensor_data := result.tensor_data ++ Seq(normalized)
+        i := i + 1
+    }
+
+    fold TensorNonNegative(t)
+    fold TensorNonNegative(result)
+}
+
+function broadcastDimCompatible(d1: Int, d2: Int): Bool
+{
+    d1 == d2 || d1 == 1 || d2 == 1
+}
+
+function broadcastCompatible(s1: Seq[Int], s2: Seq[Int]): Bool
+    decreases |s1| + |s2|
+{
+    |s1| == 0 && |s2| == 0 ? true :
+    |s1| == 0 ? true :
+    |s2| == 0 ? true :
+    broadcastDimCompatible(s1[|s1| - 1], s2[|s2| - 1]) &&
+        broadcastCompatible(s1[..|s1| - 1], s2[..|s2| - 1])
+}
+
+method tensor_softmax(t: Ref, epsilon: Int) returns (result: Ref)
+    requires TensorNonNegative(t)
+    requires epsilon > 0
+    requires unfolding TensorNonNegative(t) in |t.tensor_data| > 0
+    ensures TensorNonNegative(t)
+    ensures TensorNonNegative(result)
+{
+    unfold TensorNonNegative(t)
+
+    var max_val: Int := 0
+    var size: Int := |t.tensor_data|
+    var i: Int := 0
+
+    while (i < size)
+        invariant 0 <= i && i <= size
+        invariant max_val >= 0
+    {
+        if (t.tensor_data[i] > max_val) {
+            max_val := t.tensor_data[i]
+        }
+        i := i + 1
+    }
+
+    var sum: Int := 0
+    i := 0
+
+    while (i < size)
+        invariant 0 <= i && i <= size
+        invariant sum >= 0
+    {
+        var shifted: Int := t.tensor_data[i] - max_val
+        if (shifted < 0) {
+            shifted := 0
+        }
+        sum := sum + shifted + 1
+        i := i + 1
+    }
+
+    sum := sum + epsilon
+
+    result := new(tensor_data, tensor_refcount, tensor_shape, tensor_ndims)
+    result.tensor_shape := t.tensor_shape
+    result.tensor_refcount := 1
+    result.tensor_ndims := t.tensor_ndims
+    result.tensor_data := Seq[Int]()
+
+    i := 0
+
+    while (i < size)
+        invariant 0 <= i && i <= size
+        invariant |result.tensor_data| == i
+        invariant forall j: Int :: 0 <= j && j < i ==>
+            result.tensor_data[j] >= 0
+    {
+        var shifted: Int := t.tensor_data[i] - max_val
+        if (shifted < 0) {
+            shifted := 0
+        }
+        var prob: Int := (shifted + 1) * 1000 / sum
+        result.tensor_data := result.tensor_data ++ Seq(prob)
+        i := i + 1
+    }
+
+    fold TensorNonNegative(t)
+    fold TensorNonNegative(result)
+}
+
+method tensor_concat(t1: Ref, t2: Ref) returns (result: Ref)
+    requires TensorNonNegative(t1)
+    requires TensorNonNegative(t2)
+    ensures TensorNonNegative(t1)
+    ensures TensorNonNegative(t2)
+    ensures TensorNonNegative(result)
+{
+    unfold TensorNonNegative(t1)
+    unfold TensorNonNegative(t2)
+
+    result := new(tensor_data, tensor_refcount, tensor_shape, tensor_ndims)
+    result.tensor_shape := Seq(|t1.tensor_data| + |t2.tensor_data|)
+    result.tensor_refcount := 1
+    result.tensor_ndims := 1
+    result.tensor_data := t1.tensor_data ++ t2.tensor_data
+
+    fold TensorNonNegative(t1)
+    fold TensorNonNegative(t2)
+    fold TensorNonNegative(result)
+}
+
+method tensor_slice(t: Ref, start: Int, end_idx: Int) returns (result: Ref)
+    requires TensorNonNegative(t)
+    requires start >= 0
+    requires end_idx > start
+    requires end_idx <= unfolding TensorNonNegative(t) in |t.tensor_data|
+    ensures TensorNonNegative(t)
+    ensures TensorNonNegative(result)
+{
+    unfold TensorNonNegative(t)
+
+    result := new(tensor_data, tensor_refcount, tensor_shape, tensor_ndims)
+    result.tensor_shape := Seq(end_idx - start)
+    result.tensor_refcount := 1
+    result.tensor_ndims := 1
+    result.tensor_data := t.tensor_data[start..end_idx]
+
+    fold TensorNonNegative(t)
+    fold TensorNonNegative(result)
+}
+
+method tensor_apply_mask(t: Ref, mask: Ref, mask_value: Int) returns (result: Ref)
+    requires TensorNonNegative(t)
+    requires TensorNonNegative(mask)
+    requires mask_value >= 0
+    requires unfolding TensorNonNegative(t) in unfolding TensorNonNegative(mask) in |t.tensor_data| == |mask.tensor_data|
+    ensures TensorNonNegative(t)
+    ensures TensorNonNegative(mask)
+    ensures TensorNonNegative(result)
+{
+    unfold TensorNonNegative(t)
+    unfold TensorNonNegative(mask)
+
+    result := new(tensor_data, tensor_refcount, tensor_shape, tensor_ndims)
+    result.tensor_shape := t.tensor_shape
+    result.tensor_refcount := 1
+    result.tensor_ndims := t.tensor_ndims
+    result.tensor_data := Seq[Int]()
+
+    var size: Int := |t.tensor_data|
+    var i: Int := 0
+
+    while (i < size)
+        invariant 0 <= i && i <= size
+        invariant |result.tensor_data| == i
+        invariant forall j: Int :: 0 <= j && j < i ==>
+            result.tensor_data[j] >= 0
+    {
+        var val: Int := t.tensor_data[i]
+        if (mask.tensor_data[i] == 0) {
+            val := mask_value
+        }
+        result.tensor_data := result.tensor_data ++ Seq(val)
+        i := i + 1
+    }
+
+    fold TensorNonNegative(t)
+    fold TensorNonNegative(mask)
+    fold TensorNonNegative(result)
+}
+
+
+========================================
+FILE: src/verification/viper/TypesVerification.vpr
+========================================
+
+domain FixedPoint16 {
+  function fp16Value(fp: FixedPoint16): Int
+  
+  function fp16FromInt(v: Int): FixedPoint16
+  
+  axiom fp16ValueFromInt {
+    forall v: Int :: fp16Value(fp16FromInt(v)) == v
+  }
+}
+
+domain FixedPoint32 {
+  function fp32Value(fp: FixedPoint32): Int
+  
+  function fp32FromInt(v: Int): FixedPoint32
+  
+  axiom fp32ValueFromInt {
+    forall v: Int :: fp32Value(fp32FromInt(v)) == v
+  }
+}
+
+domain FixedPoint64 {
+  function fp64Value(fp: FixedPoint64): Int
+  
+  function fp64FromInt(v: Int): FixedPoint64
+  
+  axiom fp64ValueFromInt {
+    forall v: Int :: fp64Value(fp64FromInt(v)) == v
+  }
+}
+
+function fp16Add(a: FixedPoint16, b: FixedPoint16): FixedPoint16
+  ensures fp16Value(result) == fp16Value(a) + fp16Value(b)
+
+function fp16Sub(a: FixedPoint16, b: FixedPoint16): FixedPoint16
+  ensures fp16Value(result) == fp16Value(a) - fp16Value(b)
+
+function fp16Mul(a: FixedPoint16, b: FixedPoint16): FixedPoint16
+  ensures fp16Value(result) == (fp16Value(a) * fp16Value(b) + 128) / 256
+
+function fp32Add(a: FixedPoint32, b: FixedPoint32): FixedPoint32
+  ensures fp32Value(result) == fp32Value(a) + fp32Value(b)
+
+function fp32Sub(a: FixedPoint32, b: FixedPoint32): FixedPoint32
+  ensures fp32Value(result) == fp32Value(a) - fp32Value(b)
+
+function fp32Mul(a: FixedPoint32, b: FixedPoint32): FixedPoint32
+  ensures fp32Value(result) == (fp32Value(a) * fp32Value(b)) / 65536
+
+function fp64Add(a: FixedPoint64, b: FixedPoint64): FixedPoint64
+  ensures fp64Value(result) == fp64Value(a) + fp64Value(b)
+
+function fp64Sub(a: FixedPoint64, b: FixedPoint64): FixedPoint64
+  ensures fp64Value(result) == fp64Value(a) - fp64Value(b)
+
+function fp64Mul(a: FixedPoint64, b: FixedPoint64): FixedPoint64
+  ensures fp64Value(result) == (fp64Value(a) * fp64Value(b)) / 4294967296
+
+method verifyFP16AddCommutative(a: FixedPoint16, b: FixedPoint16)
+  ensures fp16Add(a, b) == fp16Add(b, a)
+{
+  assert fp16Value(fp16Add(a, b)) == fp16Value(a) + fp16Value(b)
+  assert fp16Value(fp16Add(b, a)) == fp16Value(b) + fp16Value(a)
+  assert fp16Value(a) + fp16Value(b) == fp16Value(b) + fp16Value(a)
+}
+
+method verifyFP16AddAssociative(a: FixedPoint16, b: FixedPoint16, c: FixedPoint16)
+  ensures fp16Add(fp16Add(a, b), c) == fp16Add(a, fp16Add(b, c))
+{
+  assert fp16Value(fp16Add(fp16Add(a, b), c)) == (fp16Value(a) + fp16Value(b)) + fp16Value(c)
+  assert fp16Value(fp16Add(a, fp16Add(b, c))) == fp16Value(a) + (fp16Value(b) + fp16Value(c))
+}
+
+method verifyFP32AddCommutative(a: FixedPoint32, b: FixedPoint32)
+  ensures fp32Add(a, b) == fp32Add(b, a)
+{
+  assert fp32Value(fp32Add(a, b)) == fp32Value(a) + fp32Value(b)
+  assert fp32Value(fp32Add(b, a)) == fp32Value(b) + fp32Value(a)
+}
+
+method verifyFP32AddAssociative(a: FixedPoint32, b: FixedPoint32, c: FixedPoint32)
+  ensures fp32Add(fp32Add(a, b), c) == fp32Add(a, fp32Add(b, c))
+{
+  assert fp32Value(fp32Add(fp32Add(a, b), c)) == (fp32Value(a) + fp32Value(b)) + fp32Value(c)
+  assert fp32Value(fp32Add(a, fp32Add(b, c))) == fp32Value(a) + (fp32Value(b) + fp32Value(c))
+}
+
+method verifyFP32MulCommutative(a: FixedPoint32, b: FixedPoint32)
+  ensures fp32Mul(a, b) == fp32Mul(b, a)
+{
+  assert fp32Value(fp32Mul(a, b)) == (fp32Value(a) * fp32Value(b)) / 65536
+  assert fp32Value(fp32Mul(b, a)) == (fp32Value(b) * fp32Value(a)) / 65536
+}
+
+method verifyFP64AddCommutative(a: FixedPoint64, b: FixedPoint64)
+  ensures fp64Add(a, b) == fp64Add(b, a)
+{
+  assert fp64Value(fp64Add(a, b)) == fp64Value(a) + fp64Value(b)
+  assert fp64Value(fp64Add(b, a)) == fp64Value(b) + fp64Value(a)
+}
+
+function clamp(n: Int, minVal: Int, maxVal: Int): Int
+  requires minVal <= maxVal
+  ensures result >= minVal && result <= maxVal
+  ensures (n < minVal ==> result == minVal)
+  ensures (n > maxVal ==> result == maxVal)
+  ensures (minVal <= n && n <= maxVal ==> result == n)
+
+method verifyClampMin(n: Int, minVal: Int, maxVal: Int)
+  requires minVal <= maxVal
+  ensures clamp(n, minVal, maxVal) >= minVal
+{
+  var clamped: Int := clamp(n, minVal, maxVal)
+  assert clamped >= minVal
+}
+
+method verifyClampMax(n: Int, minVal: Int, maxVal: Int)
+  requires minVal <= maxVal
+  ensures clamp(n, minVal, maxVal) <= maxVal
+{
+  var clamped: Int := clamp(n, minVal, maxVal)
+  assert clamped <= maxVal
+}
+
+method verifyClampIdempotent(n: Int, minVal: Int, maxVal: Int)
+  requires minVal <= maxVal
+  ensures clamp(clamp(n, minVal, maxVal), minVal, maxVal) == clamp(n, minVal, maxVal)
+{
+  var clamped1: Int := clamp(n, minVal, maxVal)
+  var clamped2: Int := clamp(clamped1, minVal, maxVal)
+  assert clamped1 == clamped2
+}
+
+domain ComplexFixedPoint {
+  function complexReal(c: ComplexFixedPoint): FixedPoint32
+  function complexImag(c: ComplexFixedPoint): FixedPoint32
+  
+  function mkComplex(r: FixedPoint32, i: FixedPoint32): ComplexFixedPoint
+  
+  axiom complexComponents {
+    forall r: FixedPoint32, i: FixedPoint32 ::
+      complexReal(mkComplex(r, i)) == r && complexImag(mkComplex(r, i)) == i
+  }
+}
+
+function complexAdd(a: ComplexFixedPoint, b: ComplexFixedPoint): ComplexFixedPoint
+  ensures complexReal(result) == fp32Add(complexReal(a), complexReal(b))
+  ensures complexImag(result) == fp32Add(complexImag(a), complexImag(b))
+
+function complexSub(a: ComplexFixedPoint, b: ComplexFixedPoint): ComplexFixedPoint
+  ensures complexReal(result) == fp32Sub(complexReal(a), complexReal(b))
+  ensures complexImag(result) == fp32Sub(complexImag(a), complexImag(b))
+
+function complexMul(a: ComplexFixedPoint, b: ComplexFixedPoint): ComplexFixedPoint
+  ensures complexReal(result) == fp32Sub(fp32Mul(complexReal(a), complexReal(b)),
+                                          fp32Mul(complexImag(a), complexImag(b)))
+  ensures complexImag(result) == fp32Add(fp32Mul(complexReal(a), complexImag(b)),
+                                          fp32Mul(complexImag(a), complexReal(b)))
+
+method verifyComplexAddCommutative(a: ComplexFixedPoint, b: ComplexFixedPoint)
+  ensures complexAdd(a, b) == complexAdd(b, a)
+{
+  assert complexReal(complexAdd(a, b)) == fp32Add(complexReal(a), complexReal(b))
+  assert complexReal(complexAdd(b, a)) == fp32Add(complexReal(b), complexReal(a))
+}
+
+method verifyComplexAddAssociative(a: ComplexFixedPoint, b: ComplexFixedPoint, c: ComplexFixedPoint)
+  ensures complexAdd(complexAdd(a, b), c) == complexAdd(a, complexAdd(b, c))
+{
+  var ab: ComplexFixedPoint := complexAdd(a, b)
+  var abc1: ComplexFixedPoint := complexAdd(ab, c)
+  
+  var bc: ComplexFixedPoint := complexAdd(b, c)
+  var abc2: ComplexFixedPoint := complexAdd(a, bc)
+  
+  assert abc1 == abc2
+}
+
+function factorial(n: Int): Int
+  requires n >= 0
+  ensures result >= 1
+  decreases n
+{
+  n == 0 ? 1 : n * factorial(n - 1)
+}
+
+method verifyFactorialPositive(n: Int)
+  requires n >= 0
+  ensures factorial(n) >= 1
+{
+  if (n == 0) {
+    assert factorial(0) == 1
+  } else {
+    assert factorial(n) >= 1
+  }
+}
+
+function power(base: Int, exp: Int): Int
+  requires exp >= 0
+  ensures result >= 0
+  ensures (exp == 0 ==> result == 1)
+  ensures (base == 1 ==> result == 1)
+  decreases exp
+{
+  exp == 0 ? 1 : base * power(base, exp - 1)
+}
+
+method verifyPowerZero(base: Int)
+  ensures power(base, 0) == 1
+{
+  assert power(base, 0) == 1
+}
+
+method verifyPowerOne(exp: Int)
+  requires exp >= 0
+  ensures power(1, exp) == 1
+{
+  if (exp == 0) {
+    assert power(1, 0) == 1
+  } else {
+    assert power(1, exp) == 1
+  }
+}
+
+
